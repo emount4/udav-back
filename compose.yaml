@@ -14,6 +14,10 @@ services:
       PORT: "8080"
       ALLOWED_ORIGINS: "${ALLOWED_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}"
       LOG_FILE: "${LOG_FILE:-logs/api.log}"
+      TOKEN_SIGNING_KEY: "${TOKEN_SIGNING_KEY:-}"
+      AUTH_GUEST_RATING: "${AUTH_GUEST_RATING:-}"
+      AUTH_ACCESS_TTL: "${AUTH_ACCESS_TTL:-}"
+      AUTH_SESSION_TTL: "${AUTH_SESSION_TTL:-}"
     depends_on:
       postgres:
         condition: service_healthy

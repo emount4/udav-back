@@ -39,7 +39,8 @@ func TestPlatformImportsStayInCompositionRoots(t *testing.T) {
 					return err
 				}
 				platformImport := name == platform || strings.HasPrefix(name, platform+"/")
-				driverImport := name == "log/slog" || strings.HasPrefix(name, "github.com/jackc/pgx/")
+				driverImport := name == "log/slog" || strings.HasPrefix(name, "github.com/jackc/pgx/") ||
+					name == "github.com/coder/websocket" || strings.HasPrefix(name, "github.com/coder/websocket/")
 				if (platformImport && !compositionRoot) || driverImport {
 					t.Errorf("%s imports concrete dependency %s", path, name)
 				}
