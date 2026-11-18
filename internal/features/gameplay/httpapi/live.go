@@ -3,7 +3,9 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/emount4/udav-back/internal/app/http/response"
@@ -11,8 +13,7 @@ import (
 	"github.com/emount4/udav-back/internal/core/logger"
 	"github.com/emount4/udav-back/internal/core/websocket"
 	authhttp "github.com/emount4/udav-back/internal/features/auth/httpapi"
-	"github.com/emount4/udav-back/internal/features/battles/domain"
-	"github.com/google/uuid"
+	"github.com/emount4/udav-back/internal/features/gameplay/domain"
 )
 
 type LiveRoomService interface {
@@ -97,14 +98,12 @@ func readEvents(ctx context.Context, socket websocket.Socket, roomID string, pee
 			return
 		}
 		var event struct {
-			Version  int    `json:"v"`
-			Type     string `json:"type"`
-			BattleID string `json:"battleId"`
-			ID       string `json:"id"`
-			Seq      uint64 `json:"seq"`
-			Payload  struct {
-				Strokes []domain.Stroke `json:"strokes"`
-			} `json:"payload"`
+			Version  int             `json:"v"`
+			Type     string          `json:"type"`
+			BattleID string          `json:"battleId"`
+			ID       string          `json:"id"`
+			Seq      uint64          `json:"seq"`
+			Payload  json.RawMessage `json:"payload"`
 		}
 		if err := json.Unmarshal(body, &event); err != nil || event.Version != 1 || event.BattleID != roomID {
 			return
@@ -112,14 +111,12 @@ func readEvents(ctx context.Context, socket websocket.Socket, roomID string, pee
 		switch event.Type {
 		case "battle.ready":
 			peer.Ready()
-		case "battle.strokes":
-			if id, err := uuid.Parse(event.ID); err == nil && id != uuid.Nil {
-				peer.Strokes(event.Seq, event.Payload.Strokes)
-			}
 		case "battle.leave":
 			return
 		default:
-			return
+			if err := peer.Handle(domain.Action{Type: event.Type, ID: event.ID, Sequence: event.Seq, Payload: event.Payload}); err != nil {
+				return
+			}
 		}
 	}
 }
@@ -149,10 +146,36 @@ func writeStates(ctx context.Context, socket websocket.Socket, states <-chan dom
 }
 
 type playerState struct {
-	UserID    string  `json:"userId"`
-	Connected bool    `json:"connected"`
-	Ready     bool    `json:"ready"`
-	Progress  float64 `json:"progress"`
+	player domain.PlayerState
+}
+
+func (p playerState) MarshalJSON() ([]byte, error) {
+	fields := make(map[string]json.RawMessage)
+	if p.player.Data != nil {
+		body, err := json.Marshal(p.player.Data)
+		if err != nil {
+			return nil, fmt.Errorf("encode player data: %w", err)
+		}
+		if err := json.Unmarshal(body, &fields); err != nil {
+			return nil, fmt.Errorf("decode player fields: %w", err)
+		}
+		if fields == nil {
+			fields = make(map[string]json.RawMessage)
+		}
+	}
+	// Поля участника задаёт общий слой, игровые данные не могут изменить его личность или готовность.
+	userID, err := json.Marshal(p.player.UserID)
+	if err != nil {
+		return nil, fmt.Errorf("encode player ID: %w", err)
+	}
+	fields["userId"] = userID
+	fields["connected"] = json.RawMessage(strconv.FormatBool(p.player.Connected))
+	fields["ready"] = json.RawMessage(strconv.FormatBool(p.player.Ready))
+	body, err := json.Marshal(fields)
+	if err != nil {
+		return nil, fmt.Errorf("encode player state: %w", err)
+	}
+	return body, nil
 }
 
 func writeState(ctx context.Context, socket websocket.Socket, state domain.RoomState) error {
@@ -165,7 +188,7 @@ func writeState(ctx context.Context, socket websocket.Socket, state domain.RoomS
 		Players  []playerState    `json:"players"`
 	}{Phase: state.Phase, StartsAt: state.StartsAt}
 	for _, player := range state.Players {
-		payload.Players = append(payload.Players, playerState(player))
+		payload.Players = append(payload.Players, playerState{player: player})
 	}
 	return writeEvent(ctx, socket, state, "battle.state", payload)
 }

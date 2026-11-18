@@ -7,7 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/emount4/udav-back/internal/features/battles/domain"
+	"github.com/emount4/udav-back/internal/features/gameplay/domain"
+	"github.com/emount4/udav-back/internal/features/gameplay/games/tryasi"
 )
 
 type fixedRoom struct{ room domain.Room }
@@ -18,7 +19,14 @@ func (f fixedRoom) Get(context.Context, string, string) (domain.Room, error) {
 
 func TestLiveRoomTicketAndCountdown(t *testing.T) {
 	room := domain.Room{ID: "room", PlayerIDs: []string{"host", "guest"}, ExpiresAt: time.Now().Add(5 * time.Minute)}
-	live := NewLiveRooms(fixedRoom{room})
+	games, err := NewRegistry(tryasi.New())
+	if err != nil {
+		t.Fatal(err)
+	}
+	live, err := NewLiveRooms(fixedRoom{room}, games, tryasi.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(func() { _ = live.Close() })
 	ticket, _, err := live.IssueTicket(t.Context(), "host", room.ID)
 	if err != nil {

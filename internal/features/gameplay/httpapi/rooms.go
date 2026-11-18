@@ -15,7 +15,7 @@ import (
 	"github.com/emount4/udav-back/internal/core/apperror"
 	"github.com/emount4/udav-back/internal/core/logger"
 	authhttp "github.com/emount4/udav-back/internal/features/auth/httpapi"
-	"github.com/emount4/udav-back/internal/features/battles/domain"
+	"github.com/emount4/udav-back/internal/features/gameplay/domain"
 )
 
 var roomCode = regexp.MustCompile("^[A-Z2-7]{6}$")

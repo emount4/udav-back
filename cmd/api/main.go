@@ -14,9 +14,10 @@ import (
 	authhttp "github.com/emount4/udav-back/internal/features/auth/httpapi"
 	authrepo "github.com/emount4/udav-back/internal/features/auth/postgres"
 	authservice "github.com/emount4/udav-back/internal/features/auth/service"
-	battleshttp "github.com/emount4/udav-back/internal/features/battles/httpapi"
-	battlesrepo "github.com/emount4/udav-back/internal/features/battles/postgres"
-	battlesservice "github.com/emount4/udav-back/internal/features/battles/service"
+	"github.com/emount4/udav-back/internal/features/gameplay/games/tryasi"
+	gamehttp "github.com/emount4/udav-back/internal/features/gameplay/httpapi"
+	gamerepo "github.com/emount4/udav-back/internal/features/gameplay/postgres"
+	gameservice "github.com/emount4/udav-back/internal/features/gameplay/service"
 	"github.com/emount4/udav-back/internal/platform/logging"
 	"github.com/emount4/udav-back/internal/platform/postgres"
 	"github.com/emount4/udav-back/internal/platform/websocket"
@@ -47,12 +48,19 @@ func main() {
 		}
 		guests := authservice.NewGuests(authrepo.NewGuests(database, database), authConfig)
 		authhttp.RegisterRoutes(routes.Group("/v1/auth"), authhttp.NewGuestHandler(guests, logger))
-		rooms := battlesservice.NewRooms(battlesrepo.NewRoomStore(database))
-		battlesRoutes := routes.Group("/v1/demo")
-		battleshttp.RegisterRoutes(battlesRoutes, battleshttp.NewRoomHandler(rooms, logger), guests)
-		liveRooms := battlesservice.NewLiveRooms(rooms)
+		rooms := gameservice.NewRooms(gamerepo.NewRoomStore(database))
+		gameRoutes := routes.Group("/v1/demo")
+		gamehttp.RegisterRoutes(gameRoutes, gamehttp.NewRoomHandler(rooms, logger), guests)
+		games, err := gameservice.NewRegistry(tryasi.New())
+		if err != nil {
+			panic(err)
+		}
+		liveRooms, err := gameservice.NewLiveRooms(rooms, games, tryasi.ID)
+		if err != nil {
+			panic(err)
+		}
 		sockets := websocket.NewUpgrader(settings.Get("ALLOWED_ORIGINS"))
-		battleshttp.RegisterLiveRoutes(battlesRoutes, battleshttp.NewLiveHandler(liveRooms, sockets, logger), guests)
+		gamehttp.RegisterLiveRoutes(gameRoutes, gamehttp.NewLiveHandler(liveRooms, sockets, logger), guests)
 		resources = append(resources, liveRooms)
 	}
 	server := httpserver.New(httpConfig, logger, routes)

@@ -41,6 +41,11 @@ func TestPlatformImportsStayInCompositionRoots(t *testing.T) {
 				platformImport := name == platform || strings.HasPrefix(name, platform+"/")
 				driverImport := name == "log/slog" || strings.HasPrefix(name, "github.com/jackc/pgx/") ||
 					name == "github.com/coder/websocket" || strings.HasPrefix(name, "github.com/coder/websocket/")
+				gameImport := strings.HasPrefix(name, "github.com/emount4/udav-back/internal/features/gameplay/games/")
+				insideGame := strings.Contains(filepath.ToSlash(path), "/features/gameplay/games/")
+				if gameImport && !compositionRoot && !insideGame && !strings.HasSuffix(path, "_test.go") {
+					t.Errorf("%s imports a game module directly: %s", path, name)
+				}
 				if (platformImport && !compositionRoot) || driverImport {
 					t.Errorf("%s imports concrete dependency %s", path, name)
 				}

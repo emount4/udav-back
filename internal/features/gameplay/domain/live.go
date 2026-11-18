@@ -15,18 +15,7 @@ type PlayerState struct {
 	UserID    string
 	Connected bool
 	Ready     bool
-	Progress  float64
-}
-
-type Stroke struct {
-	N         uint64 `json:"n"`
-	ElapsedMS int64  `json:"elapsedMs"`
-	Direction int    `json:"direction"`
-}
-
-type Result struct {
-	Outcome  string  `json:"outcome"`
-	WinnerID *string `json:"winnerId"`
+	Data      any
 }
 
 type RoomState struct {
@@ -36,12 +25,12 @@ type RoomState struct {
 	ServerTime time.Time
 	StartsAt   *time.Time
 	Players    []PlayerState
-	Result     *Result
+	Result     any
 }
 
 type LiveSession interface {
 	Updates() <-chan RoomState
 	Ready()
-	Strokes(uint64, []Stroke)
+	Handle(Action) error
 	Close()
 }

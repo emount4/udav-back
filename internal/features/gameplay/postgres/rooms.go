@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/emount4/udav-back/internal/core/db"
-	"github.com/emount4/udav-back/internal/features/battles/domain"
+	"github.com/emount4/udav-back/internal/features/gameplay/domain"
 )
 
 type RoomStore struct {
