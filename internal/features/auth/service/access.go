@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/emount4/udav-back/internal/core/apperror"
 	"github.com/google/uuid"
@@ -44,7 +43,7 @@ func (g *Guests) VerifyAccess(ctx context.Context, token string) (string, error)
 		return "", ErrInvalidAccess
 	}
 	var claims accessClaims
-	now := time.Now().Unix()
+	now := g.now().Unix()
 	if err := json.Unmarshal(body, &claims); err != nil || claims.ExpiresAt <= now ||
 		claims.IssuedAt <= 0 || claims.IssuedAt > now {
 		return "", ErrInvalidAccess

@@ -18,14 +18,15 @@ type Registration struct {
 }
 
 type NewGuest struct {
-	KeyHash, RefreshHash []byte
-	SessionID, Name      string
-	Rating               int
-	SessionExpiresAt     time.Time
-	ReplayUntil          time.Time
+	KeyHash, RefreshHash    []byte
+	SessionID, Name, Client string
+	Rating                  int
+	SessionExpiresAt        time.Time
+	ReplayUntil             time.Time
 }
 
 type GuestRepository interface {
+	SessionRepository
 	FindGuest(context.Context, []byte) (Registration, error)
 	CreateGuest(context.Context, NewGuest) (Registration, error)
 	SessionActive(context.Context, string, string) (bool, error)

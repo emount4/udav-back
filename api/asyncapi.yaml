@@ -1,0 +1,372 @@
+asyncapi: 3.0.0
+info:
+  title: УДАВ WebSocket API
+  version: 1.0.0
+  description: >
+    Действующие матчи по коду. Все сообщения являются текстовыми JSON-кадрами.
+    Лимиты соединения составляют 20 клиентских сообщений в секунду и 16 КиБ на сообщение.
+    Сервер выполняет protocol ping примерно раз в 10 секунд.
+defaultContentType: application/json
+servers:
+  example:
+    host: api.example.com
+    protocol: wss
+    description: Пример HTTPS-стенда с Upgrade.
+channels:
+  demo:
+    address: /v1/demo/ws
+    description: Один билет на комнату старой APK и одно соединение на участника.
+    bindings:
+      ws:
+        method: GET
+        query:
+          type: object
+          required: [ticket]
+          properties:
+            ticket: {type: string, maxLength: 128}
+        bindingVersion: '0.1.0'
+    messages:
+      demoReady: {$ref: '#/components/messages/demoReady'}
+      demoLeave: {$ref: '#/components/messages/demoLeave'}
+      demoStrokes: {$ref: '#/components/messages/demoStrokes'}
+      demoState: {$ref: '#/components/messages/demoState'}
+      demoFinished: {$ref: '#/components/messages/demoFinished'}
+  battle:
+    address: /v1/battles/ws
+    description: Один билет на матч. События аккаунта и общий realtime появятся отдельным этапом.
+    bindings:
+      ws:
+        method: GET
+        query:
+          type: object
+          required: [ticket]
+          properties:
+            ticket: {type: string, maxLength: 128}
+        bindingVersion: '0.1.0'
+    messages:
+      ready: {$ref: '#/components/messages/ready'}
+      leave: {$ref: '#/components/messages/leave'}
+      resume: {$ref: '#/components/messages/resume'}
+      strokes: {$ref: '#/components/messages/strokes'}
+      reactionTap: {$ref: '#/components/messages/reactionTap'}
+      memoryPress: {$ref: '#/components/messages/memoryPress'}
+      state: {$ref: '#/components/messages/state'}
+      finished: {$ref: '#/components/messages/finished'}
+      ack: {$ref: '#/components/messages/ack'}
+      actionRejected: {$ref: '#/components/messages/actionRejected'}
+      reactionSignal: {$ref: '#/components/messages/reactionSignal'}
+      memoryFlash: {$ref: '#/components/messages/memoryFlash'}
+      roundFinished: {$ref: '#/components/messages/roundFinished'}
+operations:
+  receiveDemo:
+    action: receive
+    channel: {$ref: '#/channels/demo'}
+    messages:
+      - {$ref: '#/channels/demo/messages/demoReady'}
+      - {$ref: '#/channels/demo/messages/demoLeave'}
+      - {$ref: '#/channels/demo/messages/demoStrokes'}
+  sendDemo:
+    action: send
+    channel: {$ref: '#/channels/demo'}
+    messages:
+      - {$ref: '#/channels/demo/messages/demoState'}
+      - {$ref: '#/channels/demo/messages/demoFinished'}
+  receiveBattle:
+    action: receive
+    channel: {$ref: '#/channels/battle'}
+    messages:
+      - {$ref: '#/channels/battle/messages/ready'}
+      - {$ref: '#/channels/battle/messages/leave'}
+      - {$ref: '#/channels/battle/messages/resume'}
+      - {$ref: '#/channels/battle/messages/strokes'}
+      - {$ref: '#/channels/battle/messages/reactionTap'}
+      - {$ref: '#/channels/battle/messages/memoryPress'}
+  sendBattle:
+    action: send
+    channel: {$ref: '#/channels/battle'}
+    messages:
+      - {$ref: '#/channels/battle/messages/state'}
+      - {$ref: '#/channels/battle/messages/finished'}
+      - {$ref: '#/channels/battle/messages/ack'}
+      - {$ref: '#/channels/battle/messages/actionRejected'}
+      - {$ref: '#/channels/battle/messages/reactionSignal'}
+      - {$ref: '#/channels/battle/messages/memoryFlash'}
+      - {$ref: '#/channels/battle/messages/roundFinished'}
+components:
+  messages:
+    demoReady:
+      name: battle.ready
+      payload:
+        allOf:
+          - {$ref: '#/components/schemas/ClientEnvelope'}
+          - type: object
+            properties:
+              type: {const: battle.ready}
+    demoLeave:
+      name: battle.leave
+      payload:
+        allOf:
+          - {$ref: '#/components/schemas/ClientEnvelope'}
+          - type: object
+            properties:
+              type: {const: battle.leave}
+    demoStrokes:
+      name: battle.strokes
+      payload:
+        allOf:
+          - {$ref: '#/components/schemas/CommandEnvelope'}
+          - type: object
+            required: [payload]
+            properties:
+              type: {const: battle.strokes}
+              payload: {$ref: '#/components/schemas/Strokes'}
+    demoState:
+      name: battle.state
+      payload:
+        allOf:
+          - {$ref: '#/components/schemas/LegacyServerEnvelope'}
+          - type: object
+            required: [payload]
+            properties:
+              type: {const: battle.state}
+              payload: {$ref: '#/components/schemas/DemoState'}
+    demoFinished:
+      name: battle.finished
+      payload:
+        allOf:
+          - {$ref: '#/components/schemas/LegacyServerEnvelope'}
+          - type: object
+            required: [payload]
+            properties:
+              type: {const: battle.finished}
+              payload: {$ref: './openapi.yaml#/components/schemas/Outcome'}
+    ready:
+      name: battle.ready
+      payload:
+        allOf:
+          - {$ref: '#/components/schemas/CommandEnvelope'}
+          - type: object
+            properties:
+              type: {const: battle.ready}
+    leave:
+      name: battle.leave
+      payload:
+        allOf:
+          - {$ref: '#/components/schemas/CommandEnvelope'}
+          - type: object
+            properties:
+              type: {const: battle.leave}
+    resume:
+      name: battle.resume
+      payload:
+        allOf:
+          - {$ref: '#/components/schemas/ClientEnvelope'}
+          - type: object
+            properties:
+              type: {const: battle.resume}
+              payload: {$ref: '#/components/schemas/Resume'}
+    strokes:
+      name: battle.strokes
+      payload:
+        allOf:
+          - {$ref: '#/components/schemas/CommandEnvelope'}
+          - type: object
+            required: [payload]
+            properties:
+              type: {const: battle.strokes}
+              payload: {$ref: '#/components/schemas/Strokes'}
+    reactionTap:
+      name: battle.reaction.tap
+      payload:
+        allOf:
+          - {$ref: '#/components/schemas/CommandEnvelope'}
+          - type: object
+            required: [payload]
+            properties:
+              type: {const: battle.reaction.tap}
+              payload: {$ref: '#/components/schemas/ReactionTap'}
+    memoryPress:
+      name: battle.memory.press
+      payload:
+        allOf:
+          - {$ref: '#/components/schemas/CommandEnvelope'}
+          - type: object
+            required: [payload]
+            properties:
+              type: {const: battle.memory.press}
+              payload: {$ref: '#/components/schemas/MemoryPress'}
+    state:
+      name: battle.state
+      payload:
+        allOf:
+          - {$ref: '#/components/schemas/ServerEnvelope'}
+          - type: object
+            required: [payload]
+            properties:
+              type: {const: battle.state}
+              payload: {$ref: './openapi.yaml#/components/schemas/BattleState'}
+    finished:
+      name: battle.finished
+      payload:
+        allOf:
+          - {$ref: '#/components/schemas/ServerEnvelope'}
+          - type: object
+            required: [payload]
+            properties:
+              type: {const: battle.finished}
+              payload: {$ref: './openapi.yaml#/components/schemas/BattleResult'}
+    ack:
+      name: battle.ack
+      payload:
+        allOf:
+          - {$ref: '#/components/schemas/ServerEnvelope'}
+          - type: object
+            required: [payload]
+            properties:
+              type: {const: battle.ack}
+              payload: {$ref: '#/components/schemas/Ack'}
+    actionRejected:
+      name: battle.action_rejected
+      payload:
+        allOf:
+          - {$ref: '#/components/schemas/ServerEnvelope'}
+          - type: object
+            required: [payload]
+            properties:
+              type: {const: battle.action_rejected}
+              payload: {$ref: '#/components/schemas/Reject'}
+    reactionSignal:
+      name: battle.reaction.signal
+      payload:
+        allOf:
+          - {$ref: '#/components/schemas/ServerEnvelope'}
+          - type: object
+            required: [payload]
+            properties:
+              type: {const: battle.reaction.signal}
+              payload: {$ref: '#/components/schemas/Signal'}
+    memoryFlash:
+      name: battle.memory.flash
+      payload:
+        allOf:
+          - {$ref: '#/components/schemas/ServerEnvelope'}
+          - type: object
+            required: [payload]
+            properties:
+              type: {const: battle.memory.flash}
+              payload: {$ref: './openapi.yaml#/components/schemas/Flash'}
+    roundFinished:
+      name: battle.round.finished
+      payload:
+        allOf:
+          - {$ref: '#/components/schemas/ServerEnvelope'}
+          - type: object
+            required: [payload]
+            properties:
+              type: {const: battle.round.finished}
+              payload: {$ref: '#/components/schemas/RoundFinished'}
+  schemas:
+    ClientEnvelope:
+      type: object
+      required: [v, type, battleId]
+      properties:
+        v: {const: 1}
+        type: {type: string}
+        battleId: {type: string, format: uuid}
+    CommandEnvelope:
+      allOf:
+        - {$ref: '#/components/schemas/ClientEnvelope'}
+        - type: object
+          required: [id, seq]
+          properties:
+            id: {type: string, format: uuid}
+            seq: {type: integer, minimum: 1}
+    LegacyServerEnvelope:
+      type: object
+      required: [v, type, battleId, serverSeq, serverTime, payload]
+      properties:
+        v: {const: 1}
+        type: {type: string}
+        battleId: {type: string, format: uuid}
+        serverSeq: {type: integer, minimum: 0}
+        serverTime: {type: string, format: date-time}
+    ServerEnvelope:
+      allOf:
+        - {$ref: '#/components/schemas/LegacyServerEnvelope'}
+        - type: object
+          properties:
+            serverTime: {$ref: './openapi.yaml#/components/schemas/MillisUTC'}
+    DemoState:
+      type: object
+      required: [phase, players]
+      properties:
+        phase: {enum: [waiting, countdown, active]}
+        startsAt: {type: string, format: date-time}
+        players:
+          type: array
+          items: {$ref: './openapi.yaml#/components/schemas/PlayerState'}
+    Resume:
+      type: object
+      description: >
+        Возвращает свежий снимок или итог. lastServerSeq можно передать,
+        но сервер не использует его для повторной доставки событий.
+      properties:
+        lastServerSeq: {type: integer, minimum: 0}
+    Strokes:
+      type: object
+      required: [strokes]
+      properties:
+        strokes:
+          type: array
+          maxItems: 2
+          items:
+            type: object
+            required: [n, elapsedMs, direction]
+            properties:
+              n: {type: integer, minimum: 1}
+              elapsedMs: {type: integer, minimum: 0}
+              direction: {enum: [-1, 1]}
+    ReactionTap:
+      type: object
+      required: [round]
+      properties:
+        round: {type: integer, minimum: 1}
+    MemoryPress:
+      type: object
+      required: [round, index, value]
+      properties:
+        round: {type: integer, minimum: 1}
+        index: {type: integer, minimum: 0}
+        value: {type: integer, minimum: 1, maximum: 4}
+    Ack:
+      type: object
+      required: [actionId, seq]
+      properties:
+        actionId: {type: string, format: uuid}
+        seq: {type: integer, minimum: 1}
+    Reject:
+      type: object
+      description: actionId и seq повторяют значения отклонённой команды и могут быть недействительными.
+      required: [actionId, seq, code]
+      properties:
+        actionId: {type: string}
+        seq: {type: integer, minimum: 0}
+        code: {enum: [INVALID_ACTION, INVALID_PHASE, STALE_ACTION, ACTION_ID_CONFLICT, ACTION_LIMIT, BATTLE_FINISHED]}
+    Signal:
+      type: object
+      required: [round, signalAt, deadlineAt]
+      properties:
+        round: {type: integer, minimum: 1}
+        signalAt: {$ref: './openapi.yaml#/components/schemas/MillisUTC'}
+        deadlineAt: {$ref: './openapi.yaml#/components/schemas/MillisUTC'}
+    RoundFinished:
+      type: object
+      required: [round, winnerId, reason, scores]
+      properties:
+        round: {type: integer, minimum: 1}
+        winnerId: {type: [string, 'null'], format: uuid}
+        reason: {enum: [tap, false_start, timeout, completed, wrong_digit]}
+        scores:
+          type: object
+          description: Ключи являются ID участников.
+          additionalProperties: {type: integer, minimum: 0}

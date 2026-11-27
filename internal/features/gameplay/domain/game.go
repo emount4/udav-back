@@ -2,14 +2,16 @@ package domain
 
 import (
 	"encoding/json"
+	"errors"
 	"time"
 )
 
 type Definition struct {
-	ID         string
-	MinPlayers int
-	MaxPlayers int
-	Duration   time.Duration
+	ID           string
+	MinPlayers   int
+	MaxPlayers   int
+	Duration     time.Duration
+	RulesVersion int
 }
 
 type Action struct {
@@ -26,6 +28,41 @@ type Update struct {
 	Players    map[string]any
 	Result     any
 	NextUpdate time.Duration
+	Round      *RoundState
+	Events     []GameEvent
+	Scores     map[string]float64
+}
+
+type RoundState struct {
+	Number int
+	Phase  string
+	EndsAt time.Duration
+	Length int
+	Flash  *Flash
+}
+
+type Flash struct {
+	Round, Index, Value int
+	ShowAt, HideAt      time.Duration
+}
+
+// GameEvent holds an immutable payload. Time fields are offsets from the server start.
+type GameEvent struct {
+	Type    string
+	Payload map[string]any
+	Times   map[string]time.Duration
+}
+
+type Outcome struct {
+	Outcome  string  `json:"outcome"`
+	WinnerID *string `json:"winnerId"`
+}
+
+var ErrInvalidAction = errors.New("invalid game action")
+
+type ActionDriven interface {
+	Game
+	AdvanceOnAction()
 }
 
 type Module interface {

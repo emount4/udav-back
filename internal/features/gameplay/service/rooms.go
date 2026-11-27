@@ -22,6 +22,7 @@ var (
 
 type Rooms struct {
 	store domain.RoomStore
+	games moduleFinder
 }
 
 func NewRooms(store domain.RoomStore) *Rooms {
@@ -29,8 +30,24 @@ func NewRooms(store domain.RoomStore) *Rooms {
 }
 
 func (s *Rooms) Create(ctx context.Context, userID string) (domain.Room, error) {
+	return s.create(ctx, userID, "shake", 1)
+}
+
+func NewBattleCodes(store domain.RoomStore, games moduleFinder) *Rooms {
+	return &Rooms{store: store, games: games}
+}
+
+func (s *Rooms) CreateForGame(ctx context.Context, userID, game string) (domain.Room, error) {
+	module, err := s.games.Find(game)
+	if err != nil {
+		return domain.Room{}, apperror.New(apperror.InvalidInput, "UNKNOWN_GAME", "Выберите доступную игру")
+	}
+	return s.create(ctx, userID, game, module.Definition().RulesVersion)
+}
+
+func (s *Rooms) create(ctx context.Context, userID, game string, version int) (domain.Room, error) {
 	for range 8 {
-		room, err := s.store.CreateRoom(ctx, userID, rand.Text()[:6], roomTTL)
+		room, err := s.store.CreateRoom(ctx, userID, rand.Text()[:6], game, version, roomTTL)
 		if errors.Is(err, domain.ErrCodeTaken) {
 			continue
 		}

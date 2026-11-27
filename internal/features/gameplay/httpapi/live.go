@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"strconv"
 	"time"
@@ -38,6 +39,14 @@ func RegisterLiveRoutes(routes router.Registrar, handler *LiveHandler, access au
 }
 
 func (h *LiveHandler) ticket(w http.ResponseWriter, r *http.Request, userID string) {
+	h.writeTicket(w, r, userID, false)
+}
+
+func (h *LiveHandler) battleTicket(w http.ResponseWriter, r *http.Request, userID string) {
+	h.writeTicket(w, r, userID, true)
+}
+
+func (h *LiveHandler) writeTicket(w http.ResponseWriter, r *http.Request, userID string, modern bool) {
 	ticket, expiry, err := h.live.IssueTicket(r.Context(), userID, r.PathValue("id"))
 	if err != nil {
 		response.WriteError(w, r, h.log, err)
@@ -45,13 +54,25 @@ func (h *LiveHandler) ticket(w http.ResponseWriter, r *http.Request, userID stri
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
+	expiresAt := expiry.Format(time.RFC3339Nano)
+	if modern {
+		expiresAt = response.UTCMillis(expiry)
+	}
 	_ = json.NewEncoder(w).Encode(struct {
-		Ticket    string    `json:"ticket"`
-		ExpiresAt time.Time `json:"expiresAt"`
-	}{ticket, expiry})
+		Ticket    string `json:"ticket"`
+		ExpiresAt string `json:"expiresAt"`
+	}{ticket, expiresAt})
 }
 
 func (h *LiveHandler) connect(w http.ResponseWriter, r *http.Request) {
+	h.serveSocket(w, r, false)
+}
+
+func (h *LiveHandler) connectBattle(w http.ResponseWriter, r *http.Request) {
+	h.serveSocket(w, r, true)
+}
+
+func (h *LiveHandler) serveSocket(w http.ResponseWriter, r *http.Request, modern bool) {
 	w.Header().Set("Cache-Control", "no-store")
 	room, userID, err := h.live.RedeemTicket(r.Context(), r.URL.Query().Get("ticket"))
 	if err != nil {
@@ -75,14 +96,14 @@ func (h *LiveHandler) connect(w http.ResponseWriter, r *http.Request) {
 	go func() {
 		defer close(written)
 		defer cancel()
-		writeStates(ctx, socket, peer.Updates())
+		writeStates(ctx, socket, peer.Updates(), peer.Done())
 	}()
-	readEvents(ctx, socket, room.ID, peer)
+	readEvents(ctx, socket, room.ID, peer, modern)
 	cancel()
 	<-written
 }
 
-func readEvents(ctx context.Context, socket websocket.Socket, roomID string, peer domain.LiveSession) {
+func readEvents(ctx context.Context, socket websocket.Socket, roomID string, peer domain.LiveSession, modern bool) {
 	window := time.Now()
 	count := 0
 	for {
@@ -108,26 +129,35 @@ func readEvents(ctx context.Context, socket websocket.Socket, roomID string, pee
 		if err := json.Unmarshal(body, &event); err != nil || event.Version != 1 || event.BattleID != roomID {
 			return
 		}
+		action := domain.Action{Type: event.Type, ID: event.ID, Sequence: event.Seq, Payload: event.Payload}
+		if modern {
+			if err := peer.Handle(action); err != nil {
+				return
+			}
+			continue
+		}
 		switch event.Type {
 		case "battle.ready":
 			peer.Ready()
 		case "battle.leave":
 			return
 		default:
-			if err := peer.Handle(domain.Action{Type: event.Type, ID: event.ID, Sequence: event.Seq, Payload: event.Payload}); err != nil {
+			if err := peer.Handle(action); err != nil {
 				return
 			}
 		}
 	}
 }
 
-func writeStates(ctx context.Context, socket websocket.Socket, states <-chan domain.RoomState) {
+func writeStates(ctx context.Context, socket websocket.Socket, states <-chan domain.RoomState, done <-chan struct{}) {
 	ping := time.NewTicker(10 * time.Second)
 	defer ping.Stop()
 	for {
 		var err error
 		select {
 		case <-ctx.Done():
+			return
+		case <-done:
 			return
 		case state, ok := <-states:
 			if !ok {
@@ -179,8 +209,31 @@ func (p playerState) MarshalJSON() ([]byte, error) {
 }
 
 func writeState(ctx context.Context, socket websocket.Socket, state domain.RoomState) error {
+	if state.EventType != "" {
+		if state.EventType == "battle.memory.flash" {
+			if payload, ok := state.EventPayload.(map[string]any); ok {
+				if hideAt, ok := payload["hideAt"].(time.Time); ok && !time.Now().Before(hideAt) {
+					return nil
+				}
+			}
+		}
+		payload := state.EventPayload
+		if fields, ok := payload.(map[string]any); ok {
+			formatted := maps.Clone(fields)
+			for key, field := range fields {
+				if at, ok := field.(time.Time); ok {
+					formatted[key] = response.UTCMillis(at)
+				}
+			}
+			payload = formatted
+		}
+		return writeEvent(ctx, socket, state, state.EventType, payload)
+	}
 	if state.Result != nil {
-		return writeEvent(ctx, socket, state, "battle.finished", state.Result)
+		return writeEvent(ctx, socket, state, "battle.finished", formatBattleResult(state.Result))
+	}
+	if state.Game != "" {
+		return writeEvent(ctx, socket, state, "battle.state", newBattleSnapshot(state, time.Now()))
 	}
 	payload := struct {
 		Phase    domain.RoomPhase `json:"phase"`
@@ -194,15 +247,19 @@ func writeState(ctx context.Context, socket websocket.Socket, state domain.RoomS
 }
 
 func writeEvent(ctx context.Context, socket websocket.Socket, state domain.RoomState, kind string, payload any) error {
+	serverTime := state.ServerTime.Format(time.RFC3339Nano)
+	if state.Game != "" || state.EventType != "" {
+		serverTime = response.UTCMillis(state.ServerTime)
+	}
 	event := struct {
-		Version    int       `json:"v"`
-		Type       string    `json:"type"`
-		BattleID   string    `json:"battleId"`
-		ServerSeq  uint64    `json:"serverSeq"`
-		ServerTime time.Time `json:"serverTime"`
-		Payload    any       `json:"payload"`
+		Version    int    `json:"v"`
+		Type       string `json:"type"`
+		BattleID   string `json:"battleId"`
+		ServerSeq  uint64 `json:"serverSeq"`
+		ServerTime string `json:"serverTime"`
+		Payload    any    `json:"payload"`
 	}{
-		Version: 1, Type: kind, BattleID: state.RoomID, ServerSeq: state.Sequence, ServerTime: state.ServerTime, Payload: payload,
+		Version: 1, Type: kind, BattleID: state.RoomID, ServerSeq: state.Sequence, ServerTime: serverTime, Payload: payload,
 	}
 	body, err := json.Marshal(event)
 	if err != nil {

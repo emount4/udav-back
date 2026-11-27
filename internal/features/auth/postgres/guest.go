@@ -58,8 +58,8 @@ func (g *Guests) CreateGuest(ctx context.Context, guest domain.NewGuest) (domain
 		    INSERT INTO users (name, rating) VALUES ($1, $2)
 		    RETURNING id, name, rating
 		), session AS (
-		    INSERT INTO sessions (id, user_id, expires_at)
-		    SELECT $3::uuid, id, $4 FROM guest RETURNING id, expires_at
+		    INSERT INTO sessions (id, user_id, expires_at, client)
+		    SELECT $3::uuid, id, $4, $8 FROM guest RETURNING id, expires_at
 		), token AS (
 		    INSERT INTO session_refresh_tokens (session_id, token_hash)
 		    SELECT id, $5 FROM session
@@ -74,7 +74,7 @@ func (g *Guests) CreateGuest(ctx context.Context, guest domain.NewGuest) (domain
 	var result domain.Registration
 	err := g.tx.WithinTx(ctx, func(tx db.DBTX) error {
 		err := tx.QueryRow(ctx, query, guest.Name, guest.Rating, guest.SessionID,
-			guest.SessionExpiresAt, guest.RefreshHash, guest.KeyHash, guest.ReplayUntil).Scan(
+			guest.SessionExpiresAt, guest.RefreshHash, guest.KeyHash, guest.ReplayUntil, guest.Client).Scan(
 			&result.UserID, &result.SessionID, &result.Name, &result.Rating, &result.SessionExpiresAt, &result.ReplayUntil,
 		)
 		if errors.Is(err, sql.ErrNoRows) {

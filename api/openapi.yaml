@@ -1,0 +1,523 @@
+openapi: 3.1.0
+info:
+  title: УДАВ REST API
+  version: 1.0.0
+  description: >
+    Действующий API. Игровые маршруты и авторизация доступны при настроенных PostgreSQL
+    и гостевом входе. Контракты старой APK и сетевого MVP описаны отдельно.
+paths:
+  /health/live:
+    get:
+      operationId: healthLive
+      responses:
+        '204': {description: Процесс запущен}
+  /health/ready:
+    get:
+      operationId: healthReady
+      responses:
+        '204': {description: PostgreSQL отвечает}
+        '503':
+          description: POSTGRES_UNAVAILABLE
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+  /v1/auth/guest:
+    post:
+      operationId: createGuest
+      description: Повтор регистрации с тем же ключом доступен до 10 минут, пока исходный refresh активен.
+      parameters:
+        - {$ref: '#/components/parameters/RequiredKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [client]
+              additionalProperties: false
+              properties:
+                client: {enum: [android, web]}
+      responses:
+        '201':
+          description: Гостевая сессия. Веб получает refresh через Set-Cookie.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/GuestSession'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /v1/auth/refresh:
+    post:
+      operationId: refreshSession
+      description: >
+        Android передаёт refresh в JSON. Веб передаёт udav_refresh в cookie с разрешённым Origin.
+        Повтор с тем же UUIDv4 доступен 60 секунд, пока выданный refresh активен.
+      parameters:
+        - {$ref: '#/components/parameters/RequiredKey'}
+        - {$ref: '#/components/parameters/WebOrigin'}
+        - {$ref: '#/components/parameters/RefreshCookie'}
+      requestBody: {$ref: '#/components/requestBodies/Session'}
+      responses:
+        '200':
+          description: Ротация завершена. Веб получает новую cookie вместо refresh в JSON.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RefreshedSession'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/OriginRejected'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /v1/auth/logout:
+    post:
+      operationId: logoutSession
+      parameters:
+        - {$ref: '#/components/parameters/WebOrigin'}
+        - {$ref: '#/components/parameters/RefreshCookie'}
+      requestBody: {$ref: '#/components/requestBodies/Session'}
+      responses:
+        '204': {description: Сессия отозвана. Веб получает инструкцию удалить cookie.}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/OriginRejected'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /v1/me:
+    get:
+      operationId: getProfile
+      security:
+        - bearer: []
+      responses:
+        '200':
+          description: Минимальный профиль текущего пользователя
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Profile'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /v1/demo/rooms:
+    post:
+      operationId: createDemoRoom
+      security:
+        - bearer: []
+      responses:
+        '201': {$ref: '#/components/responses/DemoRoom'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /v1/demo/rooms/join:
+    post:
+      operationId: joinDemoRoom
+      security:
+        - bearer: []
+      requestBody: {$ref: '#/components/requestBodies/JoinCode'}
+      responses:
+        '200': {$ref: '#/components/responses/DemoRoom'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/RoomMissing'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /v1/demo/rooms/{id}:
+    parameters:
+      - {$ref: '#/components/parameters/RoomID'}
+    get:
+      operationId: getDemoRoom
+      security:
+        - bearer: []
+      responses:
+        '200': {$ref: '#/components/responses/DemoRoom'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/RoomMissing'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /v1/demo/rooms/{id}/ticket:
+    parameters:
+      - {$ref: '#/components/parameters/RoomID'}
+    post:
+      operationId: createDemoTicket
+      security:
+        - bearer: []
+      responses:
+        '201': {$ref: '#/components/responses/LegacyTicket'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/RoomMissing'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /v1/demo/ws:
+    get:
+      operationId: connectDemoRoom
+      description: После WebSocket Upgrade применяется контракт канала demo в AsyncAPI.
+      parameters:
+        - {$ref: '#/components/parameters/Ticket'}
+      responses:
+        '101': {description: Протокол переключён на WebSocket}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/RoomMissing'}
+        default: {description: Библиотека может отклонить некорректный Upgrade обычным HTTP-ответом}
+  /v1/battle-codes:
+    post:
+      operationId: createBattleCode
+      description: >
+        Создаёт комнату на 10 минут. С Idempotency-Key сервер 24 часа воспроизводит
+        исходный успешный ответ, включая прежний код и срок.
+      security:
+        - bearer: []
+      parameters:
+        - {$ref: '#/components/parameters/WriteKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [game]
+              additionalProperties: false
+              properties:
+                game: {$ref: '#/components/schemas/Game'}
+      responses:
+        '201': {$ref: '#/components/responses/BattleCode'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /v1/battle-codes/join:
+    post:
+      operationId: joinBattleCode
+      description: С Idempotency-Key повтор воспроизводит исходный состав участников.
+      security:
+        - bearer: []
+      parameters:
+        - {$ref: '#/components/parameters/WriteKey'}
+      requestBody: {$ref: '#/components/requestBodies/JoinCode'}
+      responses:
+        '200': {$ref: '#/components/responses/BattleCode'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/RoomMissing'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /v1/battles/{id}:
+    parameters:
+      - {$ref: '#/components/parameters/RoomID'}
+    get:
+      operationId: getBattle
+      security:
+        - bearer: []
+      responses:
+        '200':
+          description: Снимок комнаты для участника и итог при наличии
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Battle'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/RoomMissing'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /v1/battles/{id}/ticket:
+    parameters:
+      - {$ref: '#/components/parameters/RoomID'}
+    post:
+      operationId: createBattleTicket
+      description: Каждый успешный запрос выдаёт новый билет.
+      security:
+        - bearer: []
+      responses:
+        '201':
+          description: Одноразовый билет до 30 секунд и до конца срока комнаты
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/BattleTicket'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/RoomMissing'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /v1/battles/ws:
+    get:
+      operationId: connectBattle
+      description: После WebSocket Upgrade применяется контракт канала battle в AsyncAPI.
+      parameters:
+        - {$ref: '#/components/parameters/Ticket'}
+      responses:
+        '101': {description: Протокол переключён на WebSocket}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/RoomMissing'}
+        default: {description: Библиотека может отклонить некорректный Upgrade обычным HTTP-ответом}
+components:
+  securitySchemes:
+    bearer: {type: http, scheme: bearer, bearerFormat: JWT}
+  parameters:
+    RequiredKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      schema: {$ref: '#/components/schemas/UUIDv4'}
+    WriteKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: >
+        UUIDv4. Повтор успешной записи в области пользователя, метода и маршрута в течение 24 часов
+        воспроизводит статус и JSON. Изменённый валидный запрос с тем же ключом даёт IDEMPOTENCY_CONFLICT.
+      schema: {$ref: '#/components/schemas/UUIDv4'}
+    RoomID:
+      name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    Ticket:
+      name: ticket
+      in: query
+      required: true
+      schema: {type: string, minLength: 1, maxLength: 128}
+    WebOrigin:
+      name: Origin
+      in: header
+      required: false
+      description: Для client=web требуется точное совпадение с ALLOWED_ORIGINS.
+      schema: {type: string}
+    RefreshCookie:
+      name: udav_refresh
+      in: cookie
+      required: false
+      description: Для web refresh обязательна, для повторного web logout может отсутствовать.
+      schema: {type: string}
+  requestBodies:
+    Session:
+      required: true
+      content:
+        application/json:
+          schema:
+            oneOf:
+              - type: object
+                required: [client, refreshToken]
+                additionalProperties: false
+                properties:
+                  client: {const: android}
+                  refreshToken: {type: string}
+              - type: object
+                required: [client]
+                additionalProperties: false
+                properties:
+                  client: {const: web}
+    JoinCode:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [code]
+            additionalProperties: false
+            properties:
+              code:
+                type: string
+                pattern: '^\s*[A-Za-z2-7]{6}\s*$'
+                description: Сервер убирает пробелы по краям и переводит код в верхний регистр.
+  responses:
+    DemoRoom:
+      description: Состав и срок комнаты старой APK
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/DemoRoom'}
+    BattleCode:
+      description: Код, состав и правила сетевого матча
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/BattleCode'}
+    LegacyTicket:
+      description: Одноразовый билет до 30 секунд и до конца срока комнаты
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/LegacyTicket'}
+    InvalidRequest:
+      description: Ошибка формата JSON, входного параметра или Idempotency-Key
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    Unauthorized:
+      description: Токен или билет недействителен. Повтор использованного refresh может отозвать сессию
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    OriginRejected:
+      description: INVALID_AUTH_ORIGIN
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    RoomMissing:
+      description: ROOM_NOT_FOUND
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    Conflict:
+      description: ROOM_FULL, GUEST_REPLAY_UNAVAILABLE, REFRESH_RETRY_UNAVAILABLE или IDEMPOTENCY_CONFLICT в зависимости от маршрута
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    Unavailable:
+      description: ROOM_LIMIT или BATTLE_LIVE_UNAVAILABLE
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    InternalError:
+      description: INTERNAL_ERROR
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+  schemas:
+    MillisUTC:
+      type: string
+      format: date-time
+      pattern: '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$'
+      examples: ['2026-11-27T12:00:00.000Z']
+    UUIDv4:
+      type: string
+      format: uuid
+      pattern: '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$'
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, requestId]
+          properties:
+            code: {type: string}
+            message: {type: string}
+            requestId: {type: string, format: uuid}
+    GuestSession:
+      type: object
+      required: [userId, name, rating, accessToken, accessExpiresAt, sessionExpiresAt]
+      properties:
+        userId: {type: string, format: uuid}
+        name: {type: string}
+        rating: {type: integer, minimum: 0}
+        accessToken: {type: string}
+        refreshToken: {type: string, description: Поле присутствует у Android}
+        accessExpiresAt: {type: string, format: date-time}
+        sessionExpiresAt: {type: string, format: date-time}
+    RefreshedSession:
+      allOf:
+        - {$ref: '#/components/schemas/GuestSession'}
+        - type: object
+          properties:
+            accessExpiresAt: {$ref: '#/components/schemas/MillisUTC'}
+            sessionExpiresAt: {$ref: '#/components/schemas/MillisUTC'}
+    Profile:
+      type: object
+      required: [id, name, bio, avatarAssetId, rating, version]
+      properties:
+        id: {type: string, format: uuid}
+        name: {type: string}
+        bio: {type: string}
+        avatarAssetId: {type: [string, 'null'], format: uuid}
+        rating: {type: integer, minimum: 0}
+        version: {type: integer, minimum: 1}
+    DemoRoom:
+      type: object
+      required: [id, code, playerIds, expiresAt]
+      properties:
+        id: {type: string, format: uuid}
+        code: {type: string, pattern: '^[A-Z2-7]{6}$'}
+        playerIds:
+          type: array
+          items: {type: string, format: uuid}
+        expiresAt: {type: string, format: date-time}
+    LegacyTicket:
+      type: object
+      required: [ticket, expiresAt]
+      properties:
+        ticket: {type: string}
+        expiresAt: {type: string, format: date-time}
+    BattleTicket:
+      allOf:
+        - {$ref: '#/components/schemas/LegacyTicket'}
+        - type: object
+          properties:
+            expiresAt: {$ref: '#/components/schemas/MillisUTC'}
+    Game: {type: string, enum: [shake, reaction, memory]}
+    BattleCode:
+      type: object
+      required: [battleId, code, expiresAt, game, mode, rulesVersion, playerIds]
+      properties:
+        battleId: {type: string, format: uuid}
+        code: {type: string, pattern: '^[A-Z2-7]{6}$'}
+        expiresAt: {$ref: '#/components/schemas/MillisUTC'}
+        game: {$ref: '#/components/schemas/Game'}
+        mode: {const: friendly}
+        rulesVersion: {type: integer, minimum: 1}
+        playerIds:
+          type: array
+          items: {type: string, format: uuid}
+    Battle:
+      allOf:
+        - {$ref: '#/components/schemas/BattleCode'}
+        - type: object
+          required: [state, serverSeq, serverTime]
+          properties:
+            state: {$ref: '#/components/schemas/BattleState'}
+            result: {$ref: '#/components/schemas/BattleResult'}
+            serverSeq: {type: integer, minimum: 0}
+            serverTime: {$ref: '#/components/schemas/MillisUTC'}
+    BattleState:
+      type: object
+      required: [game, mode, rulesVersion, phase, players, lastAcceptedClientSeq]
+      properties:
+        game: {$ref: '#/components/schemas/Game'}
+        mode: {const: friendly}
+        rulesVersion: {type: integer, minimum: 1}
+        phase: {enum: [waiting, countdown, active, finished]}
+        startsAt: {$ref: '#/components/schemas/MillisUTC'}
+        players:
+          type: array
+          items: {$ref: '#/components/schemas/PlayerState'}
+        round: {type: integer, minimum: 1}
+        roundPhase: {enum: [wait, signal, watch, input, resolved]}
+        phaseEndsAt: {$ref: '#/components/schemas/MillisUTC'}
+        length: {type: integer, minimum: 3, maximum: 5}
+        flash: {$ref: '#/components/schemas/Flash'}
+        lastAcceptedClientSeq: {type: integer, minimum: 0}
+    PlayerState:
+      type: object
+      required: [userId, connected, ready]
+      properties:
+        userId: {type: string, format: uuid}
+        connected: {type: boolean}
+        ready: {type: boolean}
+        progress: {type: number, minimum: 0, maximum: 100}
+        score: {type: integer, minimum: 0}
+        entered: {type: integer, minimum: 0}
+    Flash:
+      type: object
+      required: [round, index, value, showAt, hideAt]
+      properties:
+        round: {type: integer, minimum: 1}
+        index: {type: integer, minimum: 0}
+        value: {type: integer, minimum: 1, maximum: 4}
+        showAt: {$ref: '#/components/schemas/MillisUTC'}
+        hideAt: {$ref: '#/components/schemas/MillisUTC'}
+    Outcome:
+      type: object
+      required: [outcome, winnerId]
+      properties:
+        outcome: {enum: [win, draw, canceled]}
+        winnerId: {type: [string, 'null'], format: uuid}
+    BattleResult:
+      allOf:
+        - {$ref: '#/components/schemas/Outcome'}
+        - type: object
+          required: [resultId, game, mode, rulesVersion, finishReason, finishedAt, players]
+          properties:
+            resultId: {type: string, format: uuid}
+            game: {$ref: '#/components/schemas/Game'}
+            mode: {const: friendly}
+            rulesVersion: {type: integer, minimum: 1}
+            finishReason: {enum: [completed, player_left, room_expiring, reconnect_timeout, both_disconnected]}
+            finishedAt: {$ref: '#/components/schemas/MillisUTC'}
+            players:
+              type: array
+              items:
+                type: object
+                required: [userId, score, ratingDelta]
+                properties:
+                  userId: {type: string, format: uuid}
+                  score: {type: number, minimum: 0}
+                  ratingDelta: {const: 0}

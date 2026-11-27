@@ -30,6 +30,7 @@ type roomReader interface {
 type LiveRooms struct {
 	rooms   roomReader
 	module  domain.Module
+	games   moduleFinder
 	mu      sync.Mutex
 	tickets map[[sha256.Size]byte]connectionTicket
 	lobbies map[string]*lobby
@@ -42,22 +43,29 @@ type connectionTicket struct {
 }
 
 type lobby struct {
-	players   []string
-	peers     map[string]*subscription
-	sequence  uint64
-	startsAt  *time.Time
-	expiresAt time.Time
-	timer     *time.Timer
-	game      domain.Game
-	update    domain.Update
-	active    bool
-	lastSent  time.Time
+	players    []string
+	peers      map[string]*subscription
+	sequence   uint64
+	startsAt   *time.Time
+	expiresAt  time.Time
+	timer      *time.Timer
+	game       domain.Game
+	definition domain.Definition
+	modern     bool
+	update     domain.Update
+	result     *domain.BattleResult
+	inputs     map[string]*playerInput
+	absent     map[string]time.Time
+	graceTimer *time.Timer
+	active     bool
+	lastSent   time.Time
 }
 
 type subscription struct {
 	live           *LiveRooms
 	roomID, userID string
 	states         chan domain.RoomState
+	done           chan struct{}
 	ready          bool
 }
 
@@ -73,6 +81,26 @@ func NewLiveRooms(rooms roomReader, games moduleFinder, gameID string) (*LiveRoo
 	return &LiveRooms{
 		rooms: rooms, module: module, tickets: make(map[[sha256.Size]byte]connectionTicket), lobbies: make(map[string]*lobby),
 	}, nil
+}
+
+func NewBattleRooms(rooms roomReader, games moduleFinder) *LiveRooms {
+	return &LiveRooms{
+		rooms: rooms, games: games, tickets: make(map[[sha256.Size]byte]connectionTicket), lobbies: make(map[string]*lobby),
+	}
+}
+
+func (s *LiveRooms) selectModule(room domain.Room) (domain.Module, error) {
+	if s.games == nil {
+		return s.module, nil
+	}
+	module, err := s.games.Find(room.Game)
+	if err != nil {
+		return nil, fmt.Errorf("select room game: %w", err)
+	}
+	if module.Definition().RulesVersion != room.RulesVersion {
+		return nil, errLiveUnavailable
+	}
+	return module, nil
 }
 
 func (s *LiveRooms) IssueTicket(ctx context.Context, userID, roomID string) (string, time.Time, error) {
@@ -114,14 +142,19 @@ func (s *LiveRooms) RedeemTicket(ctx context.Context, raw string) (domain.Room, 
 }
 
 func (s *LiveRooms) Attach(room domain.Room, userID string) (domain.LiveSession, error) {
+	module, err := s.selectModule(room)
+	if err != nil {
+		return nil, err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.closed || !time.Now().Before(room.ExpiresAt) || !slices.Contains(room.PlayerIDs, userID) || len(room.PlayerIDs) > s.module.Definition().MaxPlayers {
+	now := time.Now()
+	if s.closed || !now.Before(room.ExpiresAt) || !slices.Contains(room.PlayerIDs, userID) || len(room.PlayerIDs) > module.Definition().MaxPlayers {
 		return nil, errLiveUnavailable
 	}
 	active := s.lobbies[room.ID]
 	if active == nil {
-		active = &lobby{peers: make(map[string]*subscription), expiresAt: room.ExpiresAt}
+		active = newLobby(room, module.Definition(), s.games != nil)
 		s.lobbies[room.ID] = active
 	}
 	if active.peers[userID] != nil {
@@ -132,7 +165,7 @@ func (s *LiveRooms) Attach(room domain.Room, userID string) (domain.LiveSession,
 		if active.startsAt != nil || active.update.Result != nil {
 			return nil, errLiveUnavailable
 		}
-		game, err := s.module.New(room.PlayerIDs)
+		game, err := module.New(room.PlayerIDs)
 		if err != nil {
 			if len(active.peers) == 0 {
 				delete(s.lobbies, room.ID)
@@ -143,8 +176,14 @@ func (s *LiveRooms) Attach(room domain.Room, userID string) (domain.LiveSession,
 		active.game = game
 		active.update = game.Advance(0)
 	}
-	states := make(chan domain.RoomState, 1)
-	peer := &subscription{live: s, roomID: room.ID, userID: userID, states: states}
+	capacity := 1
+	if active.modern {
+		s.expireGrace(room.ID, active, now)
+		delete(active.absent, userID)
+		s.scheduleGrace(room.ID, active, now)
+		capacity = 64
+	}
+	peer := &subscription{live: s, roomID: room.ID, userID: userID, states: make(chan domain.RoomState, capacity), done: make(chan struct{})}
 	active.peers[userID] = peer
 	active.broadcast(room.ID, time.Now().UTC())
 	return peer, nil
@@ -154,17 +193,22 @@ func (p *subscription) Updates() <-chan domain.RoomState {
 	return p.states
 }
 
+func (p *subscription) Done() <-chan struct{} { return p.done }
+
 func (p *subscription) Ready() {
 	s := p.live
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	active := s.lobbies[p.roomID]
+	s.ready(p, active, time.Now())
+}
+
+func (s *LiveRooms) ready(p *subscription, active *lobby, now time.Time) {
 	if active == nil || active.peers[p.userID] != p || p.ready || active.update.Result != nil {
 		return
 	}
 	p.ready = true
-	now := time.Now()
-	if len(active.peers) >= s.module.Definition().MinPlayers && len(active.peers) == len(active.players) {
+	if len(active.peers) >= active.definition.MinPlayers && len(active.peers) == len(active.players) {
 		for _, peer := range active.peers {
 			if !peer.ready {
 				active.broadcast(p.roomID, now)
@@ -172,9 +216,13 @@ func (p *subscription) Ready() {
 			}
 		}
 		at := now.Add(countdown)
-		if !at.Add(s.module.Definition().Duration).Before(active.expiresAt) {
+		duration := active.definition.Duration
+		if active.modern {
+			duration += reconnectGrace
+		}
+		if !at.Add(duration).Before(active.expiresAt) {
 			active.update = active.game.Cancel()
-			s.finish(p.roomID, active, now)
+			s.finish(p.roomID, active, now, "room_expiring")
 			return
 		}
 		active.startsAt = &at
@@ -192,14 +240,20 @@ func (p *subscription) Close() {
 		return
 	}
 	delete(active.peers, p.userID)
-	close(p.states)
+	p.stop()
 	now := time.Now()
 	if active.update.Result != nil {
 		return
 	}
 	if active.startsAt != nil && !now.Before(*active.startsAt) {
+		if active.modern {
+			active.absent[p.userID] = now.Add(reconnectGrace)
+			s.scheduleGrace(p.roomID, active, now)
+			active.broadcast(p.roomID, now)
+			return
+		}
 		active.update = active.game.Cancel()
-		s.finish(p.roomID, active, now)
+		s.finish(p.roomID, active, now, "disconnected")
 		return
 	}
 	if active.timer != nil {
@@ -225,8 +279,11 @@ func (s *LiveRooms) Close() error {
 		if active.timer != nil {
 			active.timer.Stop()
 		}
+		if active.graceTimer != nil {
+			active.graceTimer.Stop()
+		}
 		for _, peer := range active.peers {
-			close(peer.states)
+			peer.stop()
 		}
 	}
 	clear(s.lobbies)
@@ -235,7 +292,10 @@ func (s *LiveRooms) Close() error {
 }
 
 func (l *lobby) broadcast(roomID string, now time.Time) {
-	l.sequence++
+	l.publish(roomID, now, true)
+}
+
+func (l *lobby) snapshot(roomID string, now time.Time) domain.RoomState {
 	phase := domain.PhaseWaiting
 	if l.startsAt != nil {
 		phase = domain.PhaseCountdown
@@ -260,7 +320,27 @@ func (l *lobby) broadcast(roomID string, now time.Time) {
 			UserID: id, Connected: peer != nil, Ready: peer != nil && peer.ready, Data: l.update.Players[id],
 		})
 	}
+	if l.modern {
+		state.Game, state.RulesVersion = l.definition.ID, l.definition.RulesVersion
+		if l.active && l.startsAt != nil {
+			state.Round = l.update.Round
+		}
+		if l.result != nil {
+			state.Result = *l.result
+		}
+	}
+	return state
+}
+
+func (l *lobby) publish(roomID string, now time.Time, critical bool) {
+	l.sequence++
+	state := l.snapshot(roomID, now)
 	for _, peer := range l.peers {
+		if l.modern {
+			state.LastAcceptedClientSeq = l.lastAccepted(peer.userID)
+			peer.enqueue(state, critical)
+			continue
+		}
 		// Медленный клиент получит свежий полный снимок вместо очереди устаревших.
 		select {
 		case <-peer.states:

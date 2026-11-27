@@ -13,14 +13,16 @@ var (
 )
 
 type Room struct {
-	ID        string
-	Code      string
-	PlayerIDs []string
-	ExpiresAt time.Time
+	ID           string
+	Code         string
+	PlayerIDs    []string
+	ExpiresAt    time.Time
+	Game         string
+	RulesVersion int
 }
 
 type RoomStore interface {
-	CreateRoom(ctx context.Context, hostID, code string, ttl time.Duration) (Room, error)
+	CreateRoom(ctx context.Context, hostID, code, game string, rulesVersion int, ttl time.Duration) (Room, error)
 	JoinRoom(ctx context.Context, userID, code string) (Room, error)
 	FindRoom(ctx context.Context, userID, id string) (Room, error)
 }

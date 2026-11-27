@@ -3,11 +3,8 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
-	"io"
-	"mime"
 	"net/http"
 	"regexp"
-	"strings"
 	"time"
 
 	"github.com/emount4/udav-back/internal/app/http/response"
@@ -48,22 +45,8 @@ func (h *RoomHandler) create(w http.ResponseWriter, r *http.Request, userID stri
 }
 
 func (h *RoomHandler) join(w http.ResponseWriter, r *http.Request, userID string) {
-	contentType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	if err != nil || contentType != "application/json" {
-		response.WriteError(w, r, h.log, errRoomCode)
-		return
-	}
-	var input struct {
-		Code string `json:"code"`
-	}
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&input); err != nil || decoder.Decode(new(any)) != io.EOF {
-		response.WriteError(w, r, h.log, errRoomCode)
-		return
-	}
-	code := strings.ToUpper(strings.TrimSpace(input.Code))
-	if !roomCode.MatchString(code) {
+	code, ok := decodeRoomCode(w, r)
+	if !ok {
 		response.WriteError(w, r, h.log, errRoomCode)
 		return
 	}

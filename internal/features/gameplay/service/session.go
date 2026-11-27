@@ -14,6 +14,10 @@ func (p *subscription) Handle(action domain.Action) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	l := s.lobbies[p.roomID]
+	if l != nil && l.modern && l.peers[p.userID] == p {
+		s.handleCommand(p, l, action, time.Now())
+		return nil
+	}
 	if l == nil || l.peers[p.userID] != p || !l.active || l.update.Result != nil {
 		return nil
 	}
@@ -42,7 +46,7 @@ func (s *LiveRooms) schedule(id string, l *lobby, delay time.Duration) {
 		now := time.Now()
 		if l.update.Result != nil {
 			for _, peer := range l.peers {
-				close(peer.states)
+				peer.stop()
 			}
 			delete(s.lobbies, id)
 			return
@@ -55,17 +59,22 @@ func (s *LiveRooms) schedule(id string, l *lobby, delay time.Duration) {
 func (s *LiveRooms) tick(id string, l *lobby, now time.Time) {
 	if !l.active {
 		l.active = true
-		l.lastSent = now
-		l.broadcast(id, now)
+		if !l.modern {
+			l.lastSent = now
+			l.broadcast(id, now)
+		}
 	}
+	previous := l.update.Round
 	l.update = l.game.Advance(now.Sub(*l.startsAt))
+	l.publishGameEvents(id, now)
 	if l.update.Result != nil {
-		s.finish(id, l, now)
+		s.finish(id, l, now, "completed")
 		return
 	}
-	if l.update.NextUpdate == 0 || now.Sub(l.lastSent) >= snapshotEvery {
+	roundChange := l.update.Round != nil && (previous == nil || *l.update.Round != *previous)
+	if roundChange || l.update.NextUpdate == 0 || now.Sub(l.lastSent) >= snapshotEvery || l.lastSent.IsZero() {
 		l.lastSent = now
-		l.broadcast(id, now)
+		l.publish(id, now, roundChange)
 	}
 	// Нулевая задержка позволяет модулю ждать следующего действия без активного таймера.
 	if l.update.NextUpdate > 0 {
@@ -73,7 +82,10 @@ func (s *LiveRooms) tick(id string, l *lobby, now time.Time) {
 	}
 }
 
-func (s *LiveRooms) finish(id string, l *lobby, now time.Time) {
+func (s *LiveRooms) finish(id string, l *lobby, now time.Time, reason string) {
+	if l.modern {
+		l.finalize(id, now, reason)
+	}
 	l.broadcast(id, now)
 	s.schedule(id, l, l.expiresAt.Sub(now))
 }

@@ -11,7 +11,7 @@ import (
 	"github.com/google/uuid"
 )
 
-const ID = "tryasi"
+const ID = "shake"
 
 const (
 	matchDuration = 120 * time.Second
@@ -25,7 +25,7 @@ type Module struct{}
 func New() *Module { return &Module{} }
 
 func (*Module) Definition() domain.Definition {
-	return domain.Definition{ID: ID, MinPlayers: 2, MaxPlayers: 2, Duration: matchDuration}
+	return domain.Definition{ID: ID, MinPlayers: 2, MaxPlayers: 2, Duration: matchDuration, RulesVersion: 1}
 }
 
 func (*Module) New(players []string) (domain.Game, error) {
@@ -57,10 +57,7 @@ type stroke struct {
 	Direction int    `json:"direction"`
 }
 
-type result struct {
-	Outcome  string  `json:"outcome"`
-	WinnerID *string `json:"winnerId"`
-}
+type result = domain.Outcome
 
 func (g *game) Handle(userID string, action domain.Action, elapsed time.Duration) error {
 	if action.Type != "battle.strokes" {
@@ -144,6 +141,10 @@ func (g *game) snapshot() domain.Update {
 	}
 	if g.result != nil {
 		update.Result = *g.result
+		update.Scores = make(map[string]float64, len(g.ids))
+		for i, id := range g.ids {
+			update.Scores[id] = g.players[i].progress
+		}
 	} else {
 		update.NextUpdate = min(matchTick, matchDuration-g.elapsed)
 	}
