@@ -6,8 +6,6 @@ import (
 	"io"
 	"mime"
 	"net/http"
-	"net/url"
-	"strings"
 	"time"
 
 	"github.com/emount4/udav-back/internal/app/http/request"
@@ -35,20 +33,11 @@ type Sessions interface {
 type SessionHandler struct {
 	sessions Sessions
 	log      logger.Logger
-	origins  map[string]struct{}
+	origins  request.Origins
 }
 
 func NewSessionHandler(sessions Sessions, log logger.Logger, origins []string) *SessionHandler {
-	allowed := make(map[string]struct{}, len(origins))
-	for _, raw := range origins {
-		origin, err := url.Parse(raw)
-		if err == nil && (origin.Scheme == "https" || origin.Scheme == "http") && origin.Hostname() != "" &&
-			origin.User == nil && origin.Path == "" && !origin.ForceQuery && origin.RawQuery == "" &&
-			origin.Fragment == "" && !strings.ContainsAny(raw, "*?#") {
-			allowed[raw] = struct{}{}
-		}
-	}
-	return &SessionHandler{sessions: sessions, log: log, origins: allowed}
+	return &SessionHandler{sessions: sessions, log: log, origins: request.AllowedOrigins(origins)}
 }
 
 func RegisterSessionRoutes(api, auth router.Registrar, h *SessionHandler, access AccessVerifier) {
@@ -136,11 +125,7 @@ func (h *SessionHandler) readSession(w http.ResponseWriter, r *http.Request) (se
 			return sessionRequest{}, errRefreshMissing
 		}
 	case "web":
-		origins := r.Header.Values("Origin")
-		if len(origins) != 1 {
-			return sessionRequest{}, errRefreshOrigin
-		}
-		if _, allowed := h.origins[origins[0]]; !allowed {
+		if !h.origins.Allows(r) {
 			return sessionRequest{}, errRefreshOrigin
 		}
 		if input.Token != "" || len(cookies) > 1 {

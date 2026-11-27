@@ -62,3 +62,32 @@ func TestMemoryOnlyShowsVisibleDigitAndValidatesOrder(t *testing.T) {
 		t.Fatalf("unexpected result: %+v", final)
 	}
 }
+
+func TestMemoryLateTimerOmitsExpiredFlashesAndTimesOutThreeRounds(t *testing.T) {
+	match, err := rounds.New([]string{"host", "guest"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := &game{match: match, digit: func() int { return 3 }}
+	first := g.Advance(firstFlash + flashDuration)
+	if first.Round.Flash != nil || len(first.Events) != 0 {
+		t.Fatalf("expired flash was replayed: %+v", first)
+	}
+	var start time.Duration
+	for round := 1; round <= 3; round++ {
+		input := start + firstFlash + time.Duration(round+2)*flashInterval
+		snapshot := g.Advance(input)
+		if snapshot.Round.Number != round || snapshot.Round.Length != round+2 || snapshot.Round.Phase != "input" ||
+			snapshot.Round.EndsAt != input+inputDuration || snapshot.Round.Flash != nil || len(snapshot.Events) != 0 {
+			t.Fatalf("incorrect input snapshot for round %d: %+v", round, snapshot)
+		}
+		done := g.Advance(input + inputDuration)
+		if len(done.Events) != 1 || done.Events[0].Payload["reason"] != "timeout" {
+			t.Fatalf("missing timeout for round %d: %+v", round, done.Events)
+		}
+		if round == 3 && done.Result.(domain.Outcome).Outcome != "draw" {
+			t.Fatalf("unexpected match result: %+v", done.Result)
+		}
+		start = input + inputDuration + 1150*time.Millisecond
+	}
+}

@@ -158,7 +158,8 @@ paths:
       operationId: createBattleCode
       description: >
         Создаёт комнату на 10 минут. С Idempotency-Key сервер 24 часа воспроизводит
-        исходный успешный ответ, включая прежний код и срок.
+        исходный успешный ответ, включая прежний код, срок и rulesVersion.
+        Для новой комнаты shake сервер выбирает правила версии 2.
       security:
         - bearer: []
       parameters:
@@ -205,7 +206,7 @@ paths:
         - bearer: []
       responses:
         '200':
-          description: Снимок комнаты для участника и итог при наличии
+          description: Снимок для участника. Сохранённый итог доступен после истечения кода и перезапуска API.
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Battle'}
@@ -240,6 +241,52 @@ paths:
         '101': {description: Протокол переключён на WebSocket}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '404': {$ref: '#/components/responses/RoomMissing'}
+        default: {description: Библиотека может отклонить некорректный Upgrade обычным HTTP-ответом}
+  /v1/realtime-ticket:
+    post:
+      operationId: createRealtimeTicket
+      description: Выдаёт одноразовый билет аккаунта на 30 секунд. Матч при выдаче не указывается.
+      security:
+        - bearer: []
+      responses:
+        '201':
+          description: Билет для /v1/realtime
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/BattleTicket'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '503':
+          description: REALTIME_UNAVAILABLE
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /v1/realtime:
+    get:
+      operationId: connectRealtime
+      description: >
+        Сокет аккаунта. Активная зарезервированная партия подключается автоматически.
+        Для комнаты в ожидании или сохранённого итога отправьте battle.resume с battleId.
+      parameters:
+        - {$ref: '#/components/parameters/Ticket'}
+        - name: Origin
+          in: header
+          required: false
+          description: При наличии заголовка требуется точное совпадение с ALLOWED_ORIGINS.
+          schema: {type: string}
+      responses:
+        '101': {description: Протокол переключён на WebSocket}
+        '401':
+          description: INVALID_REALTIME_TICKET
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '403':
+          description: INVALID_REALTIME_ORIGIN
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '500': {$ref: '#/components/responses/InternalError'}
         default: {description: Библиотека может отклонить некорректный Upgrade обычным HTTP-ответом}
 components:
   securitySchemes:
@@ -510,14 +557,16 @@ components:
             game: {$ref: '#/components/schemas/Game'}
             mode: {const: friendly}
             rulesVersion: {type: integer, minimum: 1}
-            finishReason: {enum: [completed, player_left, room_expiring, reconnect_timeout, both_disconnected]}
+            finishReason: {enum: [completed, player_left, room_expiring, reconnect_timeout, both_disconnected, server_restart]}
             finishedAt: {$ref: '#/components/schemas/MillisUTC'}
             players:
               type: array
               items:
                 type: object
-                required: [userId, score, ratingDelta]
+                required: [userId, score, ratingBefore, ratingAfter, ratingDelta]
                 properties:
                   userId: {type: string, format: uuid}
                   score: {type: number, minimum: 0}
+                  ratingBefore: {type: integer, minimum: 0}
+                  ratingAfter: {type: integer, minimum: 0}
                   ratingDelta: {const: 0}

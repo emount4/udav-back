@@ -114,3 +114,61 @@ func TestBattleCommandsResumeAndForfeit(t *testing.T) {
 		t.Fatalf("invalid final after forfeit: %+v", result)
 	}
 }
+
+func TestBattleTimerProcessesEarlierReceivedTapsInOrder(t *testing.T) {
+	registry, err := NewRegistry(reaction.New())
+	if err != nil {
+		t.Fatal(err)
+	}
+	room := domain.Room{ID: "room", Game: "reaction", RulesVersion: 1, PlayerIDs: []string{"host", "guest"}, ExpiresAt: time.Now().Add(time.Minute)}
+	live := NewBattleRooms(fixedRoom{room}, registry)
+	t.Cleanup(func() { _ = live.Close() })
+	host, err := live.Attach(room, "host")
+	if err != nil {
+		t.Fatal(err)
+	}
+	guest, err := live.Attach(room, "guest")
+	if err != nil {
+		t.Fatal(err)
+	}
+	live.mu.Lock()
+	defer live.mu.Unlock()
+	l := live.lobbies[room.ID]
+	start := time.Now().Add(-10 * time.Second)
+	l.startsAt = &start
+	signal := l.update.NextUpdate
+	if signal < 1200*time.Millisecond || signal > 3300*time.Millisecond {
+		t.Fatalf("invalid signal offset %s", signal)
+	}
+	beforeDeadline := start.Add(signal + 3*time.Second - time.Nanosecond)
+	tap := func() domain.Action {
+		return domain.Action{Type: "battle.reaction.tap", ID: uuid.NewString(), Sequence: 1, Payload: []byte(`{"round":1}`)}
+	}
+	l.inbox.pending = []queuedCommand{
+		{peer: guest.(*subscription), action: tap(), at: beforeDeadline},
+		{peer: host.(*subscription), action: tap(), at: beforeDeadline},
+	}
+	timer := time.AfterFunc(time.Hour, func() {})
+	defer timer.Stop()
+	l.timer = timer
+	live.onTimer(room.ID, l, timer)
+	if _, queued := l.inputs["guest"]; !queued || l.update.Round.Phase != "resolved" {
+		t.Fatalf("late timer ignored the queued taps: %+v", l.update.Round)
+	}
+	outcomes := 0
+	for len(host.Updates()) > 0 {
+		state := <-host.Updates()
+		if state.EventType != "battle.round.finished" {
+			continue
+		}
+		outcomes++
+		event := state.EventPayload.(map[string]any)
+		winner, _ := event["winnerId"].(*string)
+		if event["reason"] != "tap" || winner == nil || *winner != "guest" {
+			t.Fatalf("round was decided out of order: %+v", event)
+		}
+	}
+	if outcomes != 1 || l.lastAccepted("guest") != 1 || l.lastAccepted("host") != 0 {
+		t.Fatalf("unexpected outcomes or acknowledgements: %d, %+v", outcomes, l.inputs)
+	}
+}

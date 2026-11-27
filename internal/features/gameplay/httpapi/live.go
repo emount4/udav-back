@@ -52,16 +52,33 @@ func (h *LiveHandler) writeTicket(w http.ResponseWriter, r *http.Request, userID
 		response.WriteError(w, r, h.log, err)
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusCreated)
 	expiresAt := expiry.Format(time.RFC3339Nano)
 	if modern {
 		expiresAt = response.UTCMillis(expiry)
 	}
+	writeTicketResponse(w, ticket, expiresAt)
+}
+
+func writeTicketResponse(w http.ResponseWriter, ticket, expiresAt string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusCreated)
 	_ = json.NewEncoder(w).Encode(struct {
 		Ticket    string `json:"ticket"`
 		ExpiresAt string `json:"expiresAt"`
 	}{ticket, expiresAt})
+}
+
+type clientEvent struct {
+	Version  int             `json:"v"`
+	Type     string          `json:"type"`
+	BattleID string          `json:"battleId"`
+	ID       string          `json:"id"`
+	Seq      uint64          `json:"seq"`
+	Payload  json.RawMessage `json:"payload"`
+}
+
+func (e clientEvent) action() domain.Action {
+	return domain.Action{Type: e.Type, ID: e.ID, Sequence: e.Seq, Payload: e.Payload}
 }
 
 func (h *LiveHandler) connect(w http.ResponseWriter, r *http.Request) {
@@ -118,18 +135,11 @@ func readEvents(ctx context.Context, socket websocket.Socket, roomID string, pee
 		if count > 20 {
 			return
 		}
-		var event struct {
-			Version  int             `json:"v"`
-			Type     string          `json:"type"`
-			BattleID string          `json:"battleId"`
-			ID       string          `json:"id"`
-			Seq      uint64          `json:"seq"`
-			Payload  json.RawMessage `json:"payload"`
-		}
+		var event clientEvent
 		if err := json.Unmarshal(body, &event); err != nil || event.Version != 1 || event.BattleID != roomID {
 			return
 		}
-		action := domain.Action{Type: event.Type, ID: event.ID, Sequence: event.Seq, Payload: event.Payload}
+		action := event.action()
 		if modern {
 			if err := peer.Handle(action); err != nil {
 				return

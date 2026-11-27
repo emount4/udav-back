@@ -21,24 +21,29 @@ var (
 )
 
 type Rooms struct {
-	store domain.RoomStore
-	games moduleFinder
+	store  domain.RoomStore
+	games  latestModuleFinder
+	legacy domain.Definition
 }
 
-func NewRooms(store domain.RoomStore) *Rooms {
-	return &Rooms{store: store}
+type latestModuleFinder interface {
+	Latest(string) (domain.Module, error)
+}
+
+func NewRooms(store domain.RoomStore, legacy domain.Definition) *Rooms {
+	return &Rooms{store: store, legacy: legacy}
 }
 
 func (s *Rooms) Create(ctx context.Context, userID string) (domain.Room, error) {
-	return s.create(ctx, userID, "shake", 1)
+	return s.create(ctx, userID, s.legacy.ID, s.legacy.RulesVersion)
 }
 
-func NewBattleCodes(store domain.RoomStore, games moduleFinder) *Rooms {
+func NewBattleCodes(store domain.RoomStore, games latestModuleFinder) *Rooms {
 	return &Rooms{store: store, games: games}
 }
 
 func (s *Rooms) CreateForGame(ctx context.Context, userID, game string) (domain.Room, error) {
-	module, err := s.games.Find(game)
+	module, err := s.games.Latest(game)
 	if err != nil {
 		return domain.Room{}, apperror.New(apperror.InvalidInput, "UNKNOWN_GAME", "Выберите доступную игру")
 	}

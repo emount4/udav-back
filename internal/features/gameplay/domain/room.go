@@ -19,6 +19,7 @@ type Room struct {
 	ExpiresAt    time.Time
 	Game         string
 	RulesVersion int
+	Result       *BattleResult
 }
 
 type RoomStore interface {

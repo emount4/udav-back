@@ -20,6 +20,7 @@ import (
 	gamehttp "github.com/emount4/udav-back/internal/features/gameplay/httpapi"
 	gamerepo "github.com/emount4/udav-back/internal/features/gameplay/postgres"
 	gameservice "github.com/emount4/udav-back/internal/features/gameplay/service"
+	realtimeservice "github.com/emount4/udav-back/internal/features/realtime/service"
 	"github.com/emount4/udav-back/internal/platform/logging"
 	"github.com/emount4/udav-back/internal/platform/postgres"
 	"github.com/emount4/udav-back/internal/platform/websocket"
@@ -54,28 +55,32 @@ func main() {
 		guestRoutes := api.Group("/auth")
 		authhttp.RegisterRoutes(guestRoutes, authhttp.NewGuestHandler(guests, logger))
 		authhttp.RegisterSessionRoutes(api, guestRoutes, authhttp.NewSessionHandler(guests, logger, httpConfig.AllowedOrigins), guests)
-		rooms := gameservice.NewRooms(gamerepo.NewRoomStore(database))
+		legacyGame := tryasi.New()
+		rooms := gameservice.NewRooms(gamerepo.NewRoomStore(database), legacyGame.Definition())
 		gameRoutes := routes.Group("/v1/demo")
 		gamehttp.RegisterRoutes(gameRoutes, gamehttp.NewRoomHandler(rooms, logger), guests)
-		games, err := gameservice.NewRegistry(tryasi.New(), reaction.New(), memory.New())
+		games, err := gameservice.NewRegistry(legacyGame, tryasi.NewV2(), reaction.New(), memory.New())
 		if err != nil {
 			panic(err)
 		}
-		liveRooms, err := gameservice.NewLiveRooms(rooms, games, tryasi.ID)
-		if err != nil {
-			panic(err)
-		}
+		liveRooms := gameservice.NewLiveRooms(rooms, legacyGame)
 		sockets := websocket.NewUpgrader(settings.Get("ALLOWED_ORIGINS"))
 		gamehttp.RegisterLiveRoutes(gameRoutes, gamehttp.NewLiveHandler(liveRooms, sockets, logger), guests)
 		runtimeID := uuid.NewString()
 		codes := gameservice.NewBattleCodes(gamerepo.NewBattleStore(database, runtimeID), games)
-		battles := gameservice.NewBattleRooms(codes, games)
+		matches := gamerepo.NewMatches(database, database, runtimeID)
+		battles, err := gameservice.OpenBattleRooms(context.Background(), codes, games, matches, logger)
+		if err != nil {
+			panic(err)
+		}
 		battleCodesInTx := func(tx db.DBTX) gamehttp.BattleCodes {
 			return gameservice.NewBattleCodes(gamerepo.NewBattleStore(tx, runtimeID), games)
 		}
 		writes := postgres.NewWriteReplays(database)
 		gamehttp.RegisterBattleRoutes(api, gamehttp.NewBattleHandler(battleCodesInTx, writes, battles, sockets, logger), guests)
-		resources = append(resources, liveRooms, battles)
+		accounts := realtimeservice.NewAccounts(guests)
+		gamehttp.RegisterRealtimeRoutes(api, gamehttp.NewRealtimeHandler(accounts, battles, sockets, httpConfig.AllowedOrigins, logger), guests)
+		resources = append(resources, liveRooms, battles, accounts)
 	}
 	server := httpserver.New(httpConfig, logger, routes)
 	lifecycle.Run(server, logger, resources...)

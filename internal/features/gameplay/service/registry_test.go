@@ -12,7 +12,7 @@ import (
 type answerModule struct{}
 
 func (answerModule) Definition() domain.Definition {
-	return domain.Definition{ID: "answer", MinPlayers: 1, MaxPlayers: 3}
+	return domain.Definition{ID: "answer", MinPlayers: 1, MaxPlayers: 3, RulesVersion: 1}
 }
 
 func (answerModule) New([]string) (domain.Game, error) { return &answerGame{}, nil }
@@ -47,21 +47,14 @@ func TestRegistryRejectsDuplicatesAndUnknownGames(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := registry.Find("missing"); err == nil {
+	if _, err := registry.Latest("missing"); err == nil {
 		t.Fatal("found unknown game")
 	}
 }
 
 func TestDifferentModuleUsesSameLiveRooms(t *testing.T) {
-	registry, err := NewRegistry(tryasi.New(), answerModule{})
-	if err != nil {
-		t.Fatal(err)
-	}
 	room := domain.Room{ID: "room", PlayerIDs: []string{"host"}, ExpiresAt: time.Now().Add(time.Minute)}
-	live, err := NewLiveRooms(fixedRoom{room}, registry, "answer")
-	if err != nil {
-		t.Fatal(err)
-	}
+	live := NewLiveRooms(fixedRoom{room}, answerModule{})
 	t.Cleanup(func() { _ = live.Close() })
 	peer, err := live.Attach(room, "host")
 	if err != nil {
@@ -103,12 +96,34 @@ func TestDifferentModuleUsesSameLiveRooms(t *testing.T) {
 	}
 }
 
+func TestRegistryKeepsExistingRulesAndUsesLatestForNewRooms(t *testing.T) {
+	legacy, latest := tryasi.New(), tryasi.NewV2()
+	registry, err := NewRegistry(latest, legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chosen, err := registry.Latest(tryasi.ID)
+	if err != nil || chosen != latest {
+		t.Fatalf("new room: module %v, error %v", chosen, err)
+	}
+	room := domain.Room{Game: tryasi.ID, RulesVersion: tryasi.LegacyVersion}
+	battles := NewBattleRooms(fixedRoom{room}, registry)
+	chosen, err = battles.selectModule(room)
+	if err != nil || chosen != legacy {
+		t.Fatalf("stored version: module %v, error %v", chosen, err)
+	}
+	room.RulesVersion = 0
+	if _, err := battles.selectModule(room); err == nil {
+		t.Fatal("missing stored version silently used latest rules")
+	}
+}
+
 func TestModuleCreatesIsolatedGamesWithoutNetwork(t *testing.T) {
 	registry, err := NewRegistry(answerModule{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	module, err := registry.Find("answer")
+	module, err := registry.Find("answer", 1)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -42,6 +42,12 @@ type LiveSession interface {
 	Close()
 }
 
+type BattleSubscription struct {
+	Peer   LiveSession
+	EndsAt time.Time
+	Final  *RoomState
+}
+
 type BattleResult struct {
 	Outcome
 	ResultID     string        `json:"resultId"`
@@ -54,7 +60,9 @@ type BattleResult struct {
 }
 
 type BattleScore struct {
-	UserID      string  `json:"userId"`
-	Score       float64 `json:"score"`
-	RatingDelta int     `json:"ratingDelta"`
+	UserID       string  `json:"userId"`
+	Score        float64 `json:"score"`
+	RatingBefore int     `json:"ratingBefore"`
+	RatingAfter  int     `json:"ratingAfter"`
+	RatingDelta  int     `json:"ratingDelta"`
 }

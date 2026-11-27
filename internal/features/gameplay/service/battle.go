@@ -81,6 +81,17 @@ func (s *LiveRooms) Snapshot(ctx context.Context, userID, id string) (domain.Roo
 			definition: domain.Definition{ID: room.Game, RulesVersion: room.RulesVersion},
 		}
 	}
+	if room.Result != nil {
+		// База авторитетна для завершённого матча даже после удаления live-комнаты.
+		if l.result == nil {
+			l = &lobby{modern: true, definition: l.definition}
+			l.loadResult(room)
+		}
+	} else {
+		now = s.drainCommands(l)
+		s.expireGrace(id, l, now)
+		s.refreshRound(id, l, now)
+	}
 	state := l.snapshot(id, now)
 	for _, player := range room.PlayerIDs {
 		if !slices.ContainsFunc(state.Players, func(p domain.PlayerState) bool { return p.UserID == player }) {
@@ -101,6 +112,7 @@ func (l *lobby) lastAccepted(user string) uint64 {
 func (s *LiveRooms) handleCommand(p *subscription, l *lobby, action domain.Action, now time.Time) {
 	s.expireGrace(p.roomID, l, now)
 	if action.Type == "battle.resume" {
+		s.refreshRound(p.roomID, l, now)
 		l.sequence++
 		state := l.snapshot(p.roomID, now)
 		state.LastAcceptedClientSeq = l.lastAccepted(p.userID)
@@ -140,6 +152,12 @@ func (s *LiveRooms) handleCommand(p *subscription, l *lobby, action domain.Actio
 	l.emit(p.roomID, now, kind, receipt, p)
 }
 
+func (s *LiveRooms) refreshRound(id string, l *lobby, now time.Time) {
+	if _, roundGame := l.game.(domain.ActionDriven); roundGame && l.startsAt != nil && !now.Before(*l.startsAt) && l.update.Result == nil {
+		s.tick(id, l, now)
+	}
+}
+
 func (s *LiveRooms) applyCommand(p *subscription, l *lobby, action domain.Action, now time.Time, input *playerInput) string {
 	if l.update.Result != nil {
 		return "BATTLE_FINISHED"
@@ -149,8 +167,10 @@ func (s *LiveRooms) applyCommand(p *subscription, l *lobby, action domain.Action
 		if l.startsAt != nil {
 			return "INVALID_PHASE"
 		}
+		if code := s.ready(p, l, now); code != "" {
+			return code
+		}
 		input.latest = action.Sequence
-		s.ready(p, l, now)
 	case "battle.leave":
 		input.latest = action.Sequence
 		if l.startsAt != nil && !now.Before(*l.startsAt) {
@@ -160,8 +180,11 @@ func (s *LiveRooms) applyCommand(p *subscription, l *lobby, action domain.Action
 			s.finish(p.roomID, l, now, "player_left")
 		}
 	default:
-		if !l.active {
+		if l.startsAt == nil || now.Before(*l.startsAt) {
 			return "INVALID_PHASE"
+		}
+		if !l.active {
+			s.tick(p.roomID, l, *l.startsAt)
 		}
 		err := l.game.Handle(p.userID, action, now.Sub(*l.startsAt))
 		if err == nil {
@@ -202,10 +225,7 @@ func (l *lobby) publishGameEvents(id string, now time.Time) {
 	}
 }
 
-func (l *lobby) finalize(id string, now time.Time, reason string) {
-	if l.result != nil {
-		return
-	}
+func (l *lobby) finalResult(id string, now time.Time, reason string) domain.BattleResult {
 	if l.graceTimer != nil {
 		l.graceTimer.Stop()
 		l.graceTimer = nil
@@ -221,5 +241,5 @@ func (l *lobby) finalize(id string, now time.Time, reason string) {
 	for _, user := range l.players {
 		result.Players = append(result.Players, domain.BattleScore{UserID: user, Score: l.update.Scores[user]})
 	}
-	l.result = &result
+	return result
 }

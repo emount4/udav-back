@@ -1,0 +1,276 @@
+package postgres
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+
+	"github.com/emount4/udav-back/internal/core/db"
+	"github.com/emount4/udav-back/internal/features/gameplay/domain"
+)
+
+type Matches struct {
+	query     db.DBTX
+	tx        db.Transactor
+	runtimeID string
+}
+
+func NewMatches(query db.DBTX, tx db.Transactor, runtimeID string) *Matches {
+	return &Matches{query: query, tx: tx, runtimeID: runtimeID}
+}
+
+func (s *Matches) ActiveBattle(ctx context.Context, userID string) (string, error) {
+	const active = `SELECT p.battle_id::text FROM battle_active_players p JOIN battle_rooms r ON r.id=p.battle_id
+		WHERE p.user_id=$1::uuid AND r.runtime_id=$2::uuid AND r.status='active' AND r.expires_at>clock_timestamp()`
+	var id string
+	if err := s.query.QueryRow(ctx, active, userID, s.runtimeID).Scan(&id); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", nil
+		}
+		return "", fmt.Errorf("find active battle: %w", err)
+	}
+	return id, nil
+}
+
+func (s *Matches) Reserve(ctx context.Context, id string) error {
+	err := s.tx.WithinTx(ctx, func(tx db.DBTX) error {
+		const lock = `SELECT id::text FROM battle_rooms
+			WHERE id=$1::uuid AND runtime_id=$2::uuid AND status IN ('waiting','active')
+			AND expires_at > clock_timestamp() FOR UPDATE`
+		var found string
+		if err := tx.QueryRow(ctx, lock, id, s.runtimeID).Scan(&found); err != nil {
+			return fmt.Errorf("lock startable battle: %w", err)
+		}
+		// Порядок по UUID одинаков для комнат с пересекающимся составом.
+		const reserve = `INSERT INTO battle_active_players(user_id,battle_id)
+			SELECT user_id,battle_id FROM battle_participants WHERE battle_id=$1::uuid
+			ORDER BY user_id ON CONFLICT (user_id) DO NOTHING`
+		if _, err := tx.Exec(ctx, reserve, id); err != nil {
+			return fmt.Errorf("reserve battle players: %w", err)
+		}
+		var seats int
+		const count = `SELECT count(*) FROM battle_active_players WHERE battle_id=$1::uuid`
+		if err := tx.QueryRow(ctx, count, id).Scan(&seats); err != nil {
+			return fmt.Errorf("count reserved battle players: %w", err)
+		}
+		if seats != 2 {
+			return domain.ErrPlayerBusy
+		}
+		if _, err := tx.Exec(ctx, `UPDATE battle_rooms SET status='active' WHERE id=$1::uuid`, id); err != nil {
+			return fmt.Errorf("mark battle active: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("reserve battle: %w", err)
+	}
+	return nil
+}
+
+func (s *Matches) Release(ctx context.Context, id string) error {
+	err := s.tx.WithinTx(ctx, func(tx db.DBTX) error {
+		const reset = `UPDATE battle_rooms SET status='waiting' WHERE id=$1::uuid AND runtime_id=$2::uuid AND status='active'`
+		changed, err := tx.Exec(ctx, reset, id, s.runtimeID)
+		if err != nil {
+			return fmt.Errorf("reset battle countdown: %w", err)
+		}
+		if changed.RowsAffected() == 0 {
+			return nil
+		}
+		return releasePlayers(ctx, tx, id)
+	})
+	if err != nil {
+		return fmt.Errorf("release battle: %w", err)
+	}
+	return nil
+}
+
+func releasePlayers(ctx context.Context, tx db.DBTX, id string) error {
+	if _, err := tx.Exec(ctx, `DELETE FROM battle_active_players WHERE battle_id=$1::uuid`, id); err != nil {
+		return fmt.Errorf("release battle players: %w", err)
+	}
+	return nil
+}
+
+func (s *Matches) Finalize(ctx context.Context, id string, candidate domain.BattleResult) (domain.BattleResult, error) {
+	var result domain.BattleResult
+	err := s.tx.WithinTx(ctx, func(tx db.DBTX) error {
+		const lock = `SELECT game,rules_version FROM battle_rooms WHERE id=$1::uuid AND runtime_id IS NOT NULL FOR UPDATE`
+		result = candidate
+		if err := tx.QueryRow(ctx, lock, id).Scan(&result.Game, &result.RulesVersion); err != nil {
+			return fmt.Errorf("lock battle for finalization: %w", err)
+		}
+		const saved = `SELECT payload FROM battle_results WHERE battle_id=$1::uuid`
+		var payload []byte
+		err := tx.QueryRow(ctx, saved, id).Scan(&payload)
+		if err == nil {
+			result, err = decodeFinal(payload)
+			return err
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("read existing battle result: %w", err)
+		}
+		result.ResultID, result.Mode = id, "friendly"
+		result.Players, err = readFinalPlayers(ctx, tx, id, candidate.Players)
+		if err != nil {
+			return err
+		}
+		if result.Outcome.Outcome == "win" && (result.WinnerID == nil || !slices.ContainsFunc(result.Players, func(player domain.BattleScore) bool {
+			return player.UserID == *result.WinnerID
+		})) {
+			return fmt.Errorf("finalize battle: winner is not a participant")
+		}
+		return storeFinal(ctx, tx, result)
+	})
+	if err != nil {
+		return domain.BattleResult{}, fmt.Errorf("finalize battle: %w", err)
+	}
+	return result, nil
+}
+
+func readFinalPlayers(ctx context.Context, tx db.DBTX, id string, scores []domain.BattleScore) ([]domain.BattleScore, error) {
+	const query = `SELECT p.user_id::text,u.rating FROM battle_participants p JOIN users u ON u.id=p.user_id
+		WHERE p.battle_id=$1::uuid ORDER BY p.seat`
+	rows, err := tx.Query(ctx, query, id)
+	if err != nil {
+		return nil, fmt.Errorf("read battle participants: %w", err)
+	}
+	defer rows.Close()
+	byUser := make(map[string]float64, len(scores))
+	for _, score := range scores {
+		byUser[score.UserID] = score.Score
+	}
+	players := make([]domain.BattleScore, 0, 2)
+	for rows.Next() {
+		var player domain.BattleScore
+		if err := rows.Scan(&player.UserID, &player.RatingBefore); err != nil {
+			return nil, fmt.Errorf("scan battle participant: %w", err)
+		}
+		player.Score = byUser[player.UserID]
+		player.RatingAfter = player.RatingBefore
+		players = append(players, player)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate battle participants: %w", err)
+	}
+	if len(players) == 0 {
+		return nil, fmt.Errorf("read battle participants: empty roster")
+	}
+	return players, nil
+}
+
+func storeFinal(ctx context.Context, tx db.DBTX, result domain.BattleResult) error {
+	body, err := json.Marshal(result)
+	if err != nil {
+		return fmt.Errorf("encode battle result: %w", err)
+	}
+	id := result.ResultID
+	const save = `INSERT INTO battle_results(battle_id,finished_at,payload) VALUES ($1::uuid,$2,$3::jsonb)`
+	if _, err := tx.Exec(ctx, save, id, result.FinishedAt, body); err != nil {
+		return fmt.Errorf("insert battle result: %w", err)
+	}
+	const player = `INSERT INTO battle_result_players(battle_id,user_id,score,rating_before,rating_after)
+		VALUES ($1::uuid,$2::uuid,$3,$4,$5)`
+	for _, score := range result.Players {
+		if _, err := tx.Exec(ctx, player, id, score.UserID, score.Score, score.RatingBefore, score.RatingAfter); err != nil {
+			return fmt.Errorf("insert battle player result: %w", err)
+		}
+	}
+	const event = `INSERT INTO battle_outbox(battle_id,event_type,payload) VALUES ($1::uuid,'battle.finished',$2::jsonb)`
+	if _, err := tx.Exec(ctx, event, id, body); err != nil {
+		return fmt.Errorf("insert battle outbox event: %w", err)
+	}
+	status := "finished"
+	if result.Outcome.Outcome == "canceled" {
+		status = "canceled"
+	}
+	if _, err := tx.Exec(ctx, `UPDATE battle_rooms SET status=$2 WHERE id=$1::uuid`, id, status); err != nil {
+		return fmt.Errorf("mark battle terminal: %w", err)
+	}
+	return releasePlayers(ctx, tx, id)
+}
+
+func (s *Matches) RecoverInterrupted(ctx context.Context) error {
+	for {
+		ids, err := s.interruptedIDs(ctx)
+		if err != nil {
+			return err
+		}
+		if len(ids) == 0 {
+			return nil
+		}
+		for _, id := range ids {
+			result := domain.BattleResult{Outcome: domain.Outcome{Outcome: "canceled"}, FinishReason: "server_restart", FinishedAt: time.Now().UTC()}
+			if _, err := s.Finalize(ctx, id, result); err != nil {
+				return fmt.Errorf("recover interrupted battle: %w", err)
+			}
+		}
+	}
+}
+
+func (s *Matches) interruptedIDs(ctx context.Context) ([]string, error) {
+	const query = `SELECT id::text FROM battle_rooms WHERE runtime_id IS NOT NULL AND runtime_id<>$1::uuid
+		AND status IN ('waiting','active') ORDER BY id LIMIT 100`
+	rows, err := s.query.Query(ctx, query, s.runtimeID)
+	if err != nil {
+		return nil, fmt.Errorf("query interrupted battles: %w", err)
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scan interrupted battle: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate interrupted battles: %w", err)
+	}
+	return ids, nil
+}
+
+func (s *Matches) PendingFinals(ctx context.Context) ([]domain.BattleResult, error) {
+	const query = `SELECT payload FROM battle_outbox WHERE published_at IS NULL ORDER BY created_at,battle_id LIMIT 100`
+	rows, err := s.query.Query(ctx, query)
+	if err != nil {
+		return nil, fmt.Errorf("query pending battle finals: %w", err)
+	}
+	defer rows.Close()
+	var results []domain.BattleResult
+	for rows.Next() {
+		var body []byte
+		if err := rows.Scan(&body); err != nil {
+			return nil, fmt.Errorf("scan battle outbox: %w", err)
+		}
+		result, err := decodeFinal(body)
+		if err != nil {
+			return nil, err
+		}
+		results = append(results, result)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate battle outbox: %w", err)
+	}
+	return results, nil
+}
+
+func (s *Matches) MarkFinalPublished(ctx context.Context, id string) error {
+	const query = `UPDATE battle_outbox SET published_at=clock_timestamp() WHERE battle_id=$1::uuid AND published_at IS NULL`
+	if _, err := s.query.Exec(ctx, query, id); err != nil {
+		return fmt.Errorf("mark battle final published: %w", err)
+	}
+	return nil
+}
+
+func decodeFinal(body []byte) (domain.BattleResult, error) {
+	var result domain.BattleResult
+	if err := json.Unmarshal(body, &result); err != nil {
+		return domain.BattleResult{}, fmt.Errorf("decode battle final: %w", err)
+	}
+	return result, nil
+}

@@ -3,7 +3,7 @@ info:
   title: УДАВ WebSocket API
   version: 1.0.0
   description: >
-    Действующие матчи по коду. Все сообщения являются текстовыми JSON-кадрами.
+    Действующие матчи по коду и сокет аккаунта. Сообщения являются текстовыми JSON-кадрами.
     Лимиты соединения составляют 20 клиентских сообщений в секунду и 16 КиБ на сообщение.
     Сервер выполняет protocol ping примерно раз в 10 секунд.
 defaultContentType: application/json
@@ -33,7 +33,7 @@ channels:
       demoFinished: {$ref: '#/components/messages/demoFinished'}
   battle:
     address: /v1/battles/ws
-    description: Один билет на матч. События аккаунта и общий realtime появятся отдельным этапом.
+    description: Один билет на матч, подключение комнатного MVP.
     bindings:
       ws:
         method: GET
@@ -57,6 +57,38 @@ channels:
       reactionSignal: {$ref: '#/components/messages/reactionSignal'}
       memoryFlash: {$ref: '#/components/messages/memoryFlash'}
       roundFinished: {$ref: '#/components/messages/roundFinished'}
+  account:
+    address: /v1/realtime
+    description: >
+      Одноразовый билет аккаунта на 30 секунд. Активная зарезервированная партия подключается
+      автоматически. Для выбора комнаты либо восстановления отправить battle.resume.
+      Сокет передаёт одно живое подключение к матчу. Присутствие истекает через 30 секунд
+      после последнего WebSocket pong. Pong обрабатывается библиотекой клиента.
+    bindings:
+      ws:
+        method: GET
+        query:
+          type: object
+          required: [ticket]
+          properties:
+            ticket: {type: string, maxLength: 128}
+        bindingVersion: '0.1.0'
+    messages:
+      ready: {$ref: '#/components/messages/ready'}
+      leave: {$ref: '#/components/messages/leave'}
+      resume: {$ref: '#/components/messages/resume'}
+      strokes: {$ref: '#/components/messages/strokes'}
+      reactionTap: {$ref: '#/components/messages/reactionTap'}
+      memoryPress: {$ref: '#/components/messages/memoryPress'}
+      state: {$ref: '#/components/messages/state'}
+      finished: {$ref: '#/components/messages/finished'}
+      ack: {$ref: '#/components/messages/ack'}
+      actionRejected: {$ref: '#/components/messages/actionRejected'}
+      reactionSignal: {$ref: '#/components/messages/reactionSignal'}
+      memoryFlash: {$ref: '#/components/messages/memoryFlash'}
+      roundFinished: {$ref: '#/components/messages/roundFinished'}
+      presenceState: {$ref: '#/components/messages/presenceState'}
+      realtimeError: {$ref: '#/components/messages/realtimeError'}
 operations:
   receiveDemo:
     action: receive
@@ -92,6 +124,29 @@ operations:
       - {$ref: '#/channels/battle/messages/reactionSignal'}
       - {$ref: '#/channels/battle/messages/memoryFlash'}
       - {$ref: '#/channels/battle/messages/roundFinished'}
+  receiveAccount:
+    action: receive
+    channel: {$ref: '#/channels/account'}
+    messages:
+      - {$ref: '#/channels/account/messages/ready'}
+      - {$ref: '#/channels/account/messages/leave'}
+      - {$ref: '#/channels/account/messages/resume'}
+      - {$ref: '#/channels/account/messages/strokes'}
+      - {$ref: '#/channels/account/messages/reactionTap'}
+      - {$ref: '#/channels/account/messages/memoryPress'}
+  sendAccount:
+    action: send
+    channel: {$ref: '#/channels/account'}
+    messages:
+      - {$ref: '#/channels/account/messages/state'}
+      - {$ref: '#/channels/account/messages/finished'}
+      - {$ref: '#/channels/account/messages/ack'}
+      - {$ref: '#/channels/account/messages/actionRejected'}
+      - {$ref: '#/channels/account/messages/reactionSignal'}
+      - {$ref: '#/channels/account/messages/memoryFlash'}
+      - {$ref: '#/channels/account/messages/roundFinished'}
+      - {$ref: '#/channels/account/messages/presenceState'}
+      - {$ref: '#/channels/account/messages/realtimeError'}
 components:
   messages:
     demoReady:
@@ -167,6 +222,11 @@ components:
               payload: {$ref: '#/components/schemas/Resume'}
     strokes:
       name: battle.strokes
+      description: >
+        Новые комнаты shake получают rulesVersion 2. Сервер сортирует движения
+        по n внутри тика 100 мс, проверяет интервал 180 мс, чередование направления
+        и допуск elapsedMs от −1000 до +100 мс относительно момента приёма.
+        Комнаты, созданные с версией 1, используют записанную версию правил.
       payload:
         allOf:
           - {$ref: '#/components/schemas/CommandEnvelope'}
@@ -265,7 +325,44 @@ components:
             properties:
               type: {const: battle.round.finished}
               payload: {$ref: '#/components/schemas/RoundFinished'}
+    presenceState:
+      name: presence.state
+      payload:
+        allOf:
+          - {$ref: '#/components/schemas/AccountEnvelope'}
+          - type: object
+            properties:
+              type: {const: presence.state}
+              payload:
+                type: object
+                required: [online]
+                properties:
+                  online: {const: true}
+    realtimeError:
+      name: realtime.error
+      payload:
+        allOf:
+          - {$ref: '#/components/schemas/AccountEnvelope'}
+          - type: object
+            properties:
+              type: {const: realtime.error}
+              payload:
+                type: object
+                required: [code]
+                properties:
+                  code:
+                    enum: [BATTLE_SUBSCRIPTION_REQUIRED, ROOM_NOT_FOUND, PLAYER_ALREADY_CONNECTED, BATTLE_LIVE_UNAVAILABLE, REALTIME_UNAVAILABLE, INTERNAL_ERROR]
+                  targetBattleId: {type: string}
   schemas:
+    AccountEnvelope:
+      type: object
+      required: [v, type, eventId, serverTime, payload]
+      properties:
+        v: {const: 1}
+        type: {type: string}
+        eventId: {type: string, format: uuid}
+        serverTime: {$ref: './openapi.yaml#/components/schemas/MillisUTC'}
+        payload: {type: object}
     ClientEnvelope:
       type: object
       required: [v, type, battleId]
@@ -351,7 +448,8 @@ components:
       properties:
         actionId: {type: string}
         seq: {type: integer, minimum: 0}
-        code: {enum: [INVALID_ACTION, INVALID_PHASE, STALE_ACTION, ACTION_ID_CONFLICT, ACTION_LIMIT, BATTLE_FINISHED]}
+        code:
+          enum: [INVALID_ACTION, INVALID_PHASE, STALE_ACTION, ACTION_ID_CONFLICT, ACTION_LIMIT, BATTLE_FINISHED, BATTLE_PLAYER_BUSY, BATTLE_STORAGE_UNAVAILABLE]
     Signal:
       type: object
       required: [round, signalAt, deadlineAt]

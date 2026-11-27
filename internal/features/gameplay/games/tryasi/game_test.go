@@ -2,6 +2,7 @@ package tryasi
 
 import (
 	"encoding/json"
+	"math"
 	"testing"
 	"time"
 
@@ -124,5 +125,67 @@ func TestGameFinishesThroughModuleInterface(t *testing.T) {
 	}
 	if update.NextUpdate != 0 {
 		t.Fatal("finished module requested another tick")
+	}
+}
+
+func sendStrokes(t *testing.T, g *game, user string, seq uint64, at time.Duration, strokes ...stroke) {
+	t.Helper()
+	body, err := json.Marshal(map[string][]stroke{"strokes": strokes})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Handle(user, domain.Action{Type: "battle.strokes", ID: uuid.NewString(), Sequence: seq, Payload: body}, at); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestV2SortsWithinServerTickAndChecksStrokeLimits(t *testing.T) {
+	g := &game{ids: []string{"host", "guest"}, alternating: true}
+	const at = 2 * time.Second
+	sendStrokes(t, g, "host", 1, at, stroke{2, 1180, -1}, stroke{1, 1000, 1})
+	sendStrokes(t, g, "host", 2, at, stroke{4, 1540, 1})
+	sendStrokes(t, g, "host", 3, at, stroke{3, 1360, 1})
+	sendStrokes(t, g, "host", 4, at, stroke{5, 1539, -1}, stroke{6, 1540, -1})
+	sendStrokes(t, g, "host", 5, at, stroke{6, 1720, 1})
+	sendStrokes(t, g, "host", 6, at, stroke{7, 2100, 1})
+	sendStrokes(t, g, "guest", 1, at, stroke{1, 999, -1})
+	sendStrokes(t, g, "guest", 2, at, stroke{2, 2101, 1})
+	sendStrokes(t, g, "guest", 3, at, stroke{3, 2100, 1})
+	if update := g.Advance(at + 99*time.Millisecond); update.NextUpdate != time.Millisecond || g.players[0].progress != 0 {
+		t.Fatalf("strokes applied before the bucket closed: %+v", update)
+	}
+	tickEnd := at + 100*time.Millisecond
+	g.Advance(tickEnd)
+	if host, guest := g.players[0].progress, g.players[1].progress; host != 35 || guest != 7 {
+		t.Fatalf("invalid stroke counts: host %v, guest %v", host, guest)
+	}
+	g.Advance(tickEnd + 600*time.Millisecond)
+	if got := g.players[0].progress; math.Abs(got-34.65) > 1e-9 {
+		t.Fatalf("expected fixed-tick decay after 550 ms, got %v", got)
+	}
+}
+
+func TestV2ResolvesAtServerTickBoundary(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		guestAt time.Duration
+		want    string
+	}{
+		{"same bucket", 99 * time.Millisecond, "draw"},
+		{"next bucket", 100 * time.Millisecond, "win"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := &game{ids: []string{"host", "guest"}, alternating: true, players: [2]matchPlayer{{progress: 98}, {progress: 99}}}
+			sendStrokes(t, g, "host", 1, 50*time.Millisecond, stroke{1, 50, 1})
+			sendStrokes(t, g, "guest", 1, tc.guestAt, stroke{1, tc.guestAt.Milliseconds(), 1})
+			final := g.Advance(200 * time.Millisecond).Result.(result)
+			if final.Outcome != tc.want || (tc.want == "win" && (final.WinnerID == nil || *final.WinnerID != "host")) {
+				t.Fatalf("unexpected result: %+v", final)
+			}
+		})
+	}
+	g := &game{ids: []string{"host", "guest"}, alternating: true}
+	if update := g.Advance(matchDuration); update.Result.(result).Outcome != "draw" || update.NextUpdate != 0 {
+		t.Fatalf("unexpected timeout: %+v", update)
 	}
 }

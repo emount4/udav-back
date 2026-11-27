@@ -2,6 +2,7 @@ package service
 
 import (
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/emount4/udav-back/internal/features/gameplay/domain"
@@ -9,15 +10,61 @@ import (
 
 const snapshotEvery = 100 * time.Millisecond
 
+type queuedCommand struct {
+	peer   *subscription
+	action domain.Action
+	at     time.Time
+}
+
+type commandInbox struct {
+	mu      sync.Mutex
+	pending []queuedCommand
+}
+
+func (q *commandInbox) receive(p *subscription, action domain.Action) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	select {
+	case <-p.done:
+		return false
+	default:
+		q.pending = append(q.pending, queuedCommand{peer: p, action: action, at: time.Now()})
+		return true
+	}
+}
+
+// Отметка и порядок приёма фиксируются до ожидания блокировки игрового цикла.
+func (s *LiveRooms) drainCommands(l *lobby) time.Time {
+	l.inbox.mu.Lock()
+	cutoff := time.Now()
+	commands := l.inbox.pending
+	l.inbox.pending = nil
+	l.inbox.mu.Unlock()
+	for _, command := range commands {
+		p := command.peer
+		if l.peers[p.userID] == p {
+			s.handleCommand(p, l, command.action, command.at)
+		}
+	}
+	return cutoff
+}
+
 func (p *subscription) Handle(action domain.Action) error {
 	s := p.live
+	if p.lobby.modern {
+		if !p.lobby.inbox.receive(p, action) {
+			return nil
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.lobbies[p.roomID] == p.lobby {
+			s.drainCommands(p.lobby)
+		}
+		return nil
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	l := s.lobbies[p.roomID]
-	if l != nil && l.modern && l.peers[p.userID] == p {
-		s.handleCommand(p, l, action, time.Now())
-		return nil
-	}
 	if l == nil || l.peers[p.userID] != p || !l.active || l.update.Result != nil {
 		return nil
 	}
@@ -39,21 +86,37 @@ func (s *LiveRooms) schedule(id string, l *lobby, delay time.Duration) {
 	timer = time.AfterFunc(delay, func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		if s.lobbies[id] != l || l.timer != timer {
-			return
-		}
-		l.timer = nil
-		now := time.Now()
-		if l.update.Result != nil {
-			for _, peer := range l.peers {
-				peer.stop()
-			}
-			delete(s.lobbies, id)
-			return
-		}
-		s.tick(id, l, now)
+		s.onTimer(id, l, timer)
 	})
 	l.timer = timer
+}
+
+func (s *LiveRooms) onTimer(id string, l *lobby, timer *time.Timer) {
+	if s.lobbies[id] != l || l.timer != timer {
+		return
+	}
+	now := time.Now()
+	if l.modern {
+		now = s.drainCommands(l)
+		s.expireGrace(id, l, now)
+		if l.timer != timer {
+			return
+		}
+	}
+	l.timer = nil
+	switch {
+	case l.pendingResult != nil:
+		s.persistFinal(id, l)
+	case l.releasePending:
+		s.releaseCountdown(id, l)
+	case l.update.Result != nil:
+		for _, peer := range l.peers {
+			peer.stop()
+		}
+		delete(s.lobbies, id)
+	default:
+		s.tick(id, l, now)
+	}
 }
 
 func (s *LiveRooms) tick(id string, l *lobby, now time.Time) {
@@ -78,14 +141,25 @@ func (s *LiveRooms) tick(id string, l *lobby, now time.Time) {
 	}
 	// Нулевая задержка позволяет модулю ждать следующего действия без активного таймера.
 	if l.update.NextUpdate > 0 {
-		s.schedule(id, l, l.update.NextUpdate)
+		delay := l.update.NextUpdate
+		if l.modern {
+			delay = time.Until(now.Add(delay))
+		}
+		s.schedule(id, l, delay)
 	}
 }
 
 func (s *LiveRooms) finish(id string, l *lobby, now time.Time, reason string) {
 	if l.modern {
-		l.finalize(id, now, reason)
+		if s.matches != nil {
+			candidate := l.finalResult(id, now, reason)
+			l.pendingResult = &candidate
+			s.persistFinal(id, l)
+			return
+		}
+		result := l.finalResult(id, now, reason)
+		l.result = &result
 	}
 	l.broadcast(id, now)
-	s.schedule(id, l, l.expiresAt.Sub(now))
+	s.schedule(id, l, time.Until(l.expiresAt))
 }
