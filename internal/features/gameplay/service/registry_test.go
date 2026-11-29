@@ -47,7 +47,7 @@ func TestRegistryRejectsDuplicatesAndUnknownGames(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := registry.Latest("missing"); err == nil {
+	if _, err := registry.ForCapacity("missing", 2); err == nil {
 		t.Fatal("found unknown game")
 	}
 }
@@ -97,18 +97,23 @@ func TestDifferentModuleUsesSameLiveRooms(t *testing.T) {
 }
 
 func TestRegistryKeepsExistingRulesAndUsesLatestForNewRooms(t *testing.T) {
-	legacy, latest := tryasi.New(), tryasi.NewV2()
-	registry, err := NewRegistry(latest, legacy)
+	legacy, duel, group := tryasi.New(), tryasi.NewV2(), tryasi.NewV3()
+	registry, err := NewRegistry(group, legacy, duel)
 	if err != nil {
 		t.Fatal(err)
 	}
-	chosen, err := registry.Latest(tryasi.ID)
-	if err != nil || chosen != latest {
-		t.Fatalf("new room: module %v, error %v", chosen, err)
+	for size, expected := range map[int]domain.Module{2: duel, 3: group, 4: group} {
+		chosen, err := registry.ForCapacity(tryasi.ID, size)
+		if err != nil || chosen != expected {
+			t.Fatalf("new room with %d seats: module %v, error %v", size, chosen, err)
+		}
+	}
+	if _, err := registry.ForCapacity(tryasi.ID, 5); err == nil {
+		t.Fatal("accepted a room above the supported limit")
 	}
 	room := domain.Room{Game: tryasi.ID, RulesVersion: tryasi.LegacyVersion}
 	battles := NewBattleRooms(fixedRoom{room}, registry)
-	chosen, err = battles.selectModule(room)
+	chosen, err := battles.selectModule(room)
 	if err != nil || chosen != legacy {
 		t.Fatalf("stored version: module %v, error %v", chosen, err)
 	}

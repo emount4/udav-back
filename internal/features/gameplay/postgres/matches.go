@@ -36,14 +36,28 @@ func (s *Matches) ActiveBattle(ctx context.Context, userID string) (string, erro
 	return id, nil
 }
 
-func (s *Matches) Reserve(ctx context.Context, id string) error {
+func (s *Matches) Reserve(ctx context.Context, id string, playerIDs []string) error {
 	err := s.tx.WithinTx(ctx, func(tx db.DBTX) error {
 		const lock = `SELECT id::text FROM battle_rooms
 			WHERE id=$1::uuid AND runtime_id=$2::uuid AND status IN ('waiting','active')
 			AND expires_at > clock_timestamp() FOR UPDATE`
 		var found string
-		if err := tx.QueryRow(ctx, lock, id, s.runtimeID).Scan(&found); err != nil {
+		err := tx.QueryRow(ctx, lock, id, s.runtimeID).Scan(&found)
+		if errors.Is(err, sql.ErrNoRows) {
+			return domain.ErrRoomNotFound
+		}
+		if err != nil {
 			return fmt.Errorf("lock startable battle: %w", err)
+		}
+		// Вход блокирует ту же строку. Состав читается после получения блокировки.
+		const roster = `SELECT r.capacity, ` + battleRoster + ` FROM battle_rooms r WHERE r.id=$1::uuid`
+		var capacity int
+		var seated []string
+		if err := tx.QueryRow(ctx, roster, id).Scan(&capacity, &seated); err != nil {
+			return fmt.Errorf("read battle roster for reservation: %w", err)
+		}
+		if len(seated) != capacity || !slices.Equal(seated, playerIDs) {
+			return domain.ErrRosterChanged
 		}
 		// Порядок по UUID одинаков для комнат с пересекающимся составом.
 		const reserve = `INSERT INTO battle_active_players(user_id,battle_id)
@@ -57,11 +71,15 @@ func (s *Matches) Reserve(ctx context.Context, id string) error {
 		if err := tx.QueryRow(ctx, count, id).Scan(&seats); err != nil {
 			return fmt.Errorf("count reserved battle players: %w", err)
 		}
-		if seats != 2 {
+		if seats != capacity {
 			return domain.ErrPlayerBusy
 		}
-		if _, err := tx.Exec(ctx, `UPDATE battle_rooms SET status='active' WHERE id=$1::uuid`, id); err != nil {
+		updated, err := tx.Exec(ctx, `UPDATE battle_rooms SET status='active' WHERE id=$1::uuid AND expires_at > clock_timestamp()`, id)
+		if err != nil {
 			return fmt.Errorf("mark battle active: %w", err)
+		}
+		if updated.RowsAffected() == 0 {
+			return domain.ErrRoomNotFound
 		}
 		return nil
 	})

@@ -59,7 +59,7 @@ func main() {
 		rooms := gameservice.NewRooms(gamerepo.NewRoomStore(database), legacyGame.Definition())
 		gameRoutes := routes.Group("/v1/demo")
 		gamehttp.RegisterRoutes(gameRoutes, gamehttp.NewRoomHandler(rooms, logger), guests)
-		games, err := gameservice.NewRegistry(legacyGame, tryasi.NewV2(), reaction.New(), memory.New())
+		games, err := gameservice.NewRegistry(legacyGame, tryasi.NewV2(), tryasi.NewV3(), reaction.New(), memory.New())
 		if err != nil {
 			panic(err)
 		}

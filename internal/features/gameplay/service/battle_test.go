@@ -10,12 +10,81 @@ import (
 	"github.com/google/uuid"
 )
 
+func TestGroupGraceWaitsForLastParticipant(t *testing.T) {
+	for _, returns := range []bool{false, true} {
+		name := "all grace periods expire"
+		if returns {
+			name = "last participant returns"
+		}
+		t.Run(name, func(t *testing.T) {
+			registry, err := NewRegistry(tryasi.NewV3())
+			if err != nil {
+				t.Fatal(err)
+			}
+			room := domain.Room{
+				ID: "group", Game: "shake", RulesVersion: 3, Capacity: 3,
+				PlayerIDs: []string{"first", "second", "last"}, ExpiresAt: time.Now().Add(5 * time.Minute),
+			}
+			live := NewBattleRooms(fixedRoom{room}, registry)
+			t.Cleanup(func() { _ = live.Close() })
+			for _, user := range room.PlayerIDs {
+				if _, err := live.Attach(room, user); err != nil {
+					t.Fatal(err)
+				}
+			}
+			now := time.Now()
+			live.mu.Lock()
+			l := live.lobbies[room.ID]
+			started := now.Add(-5 * time.Second)
+			l.startsAt = &started
+			for _, peer := range l.peers {
+				peer.stop()
+			}
+			clear(l.peers)
+			l.absent["first"] = now.Add(-2 * time.Second)
+			l.absent["second"] = now.Add(-time.Second)
+			l.absent["last"] = now.Add(time.Minute)
+			live.expireGrace(room.ID, l, now)
+			waitingForLast := l.update.Result == nil && l.eliminated("first") && l.eliminated("second") && !l.eliminated("last")
+			live.mu.Unlock()
+			if !waitingForLast {
+				t.Fatal("the disconnected last participant must get the full grace period")
+			}
+
+			if returns {
+				if _, err := live.Attach(room, "last"); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				live.mu.Lock()
+				live.expireGrace(room.ID, l, now.Add(time.Minute))
+				live.mu.Unlock()
+			}
+			_, state, err := live.Snapshot(t.Context(), "last", room.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			final, finished := state.Result.(domain.BattleResult)
+			if !finished || len(final.Players) != 3 {
+				t.Fatalf("missing full result: %+v", state)
+			}
+			if returns {
+				if final.WinnerID == nil || *final.WinnerID != "last" {
+					t.Fatalf("expected the returning participant to win: %+v", final)
+				}
+			} else if final.Outcome.Outcome != "canceled" || final.WinnerID != nil {
+				t.Fatalf("unexpected result for an empty group: %+v", final)
+			}
+		})
+	}
+}
+
 func TestBattleCommandsResumeAndForfeit(t *testing.T) {
 	registry, err := NewRegistry(tryasi.New(), reaction.New())
 	if err != nil {
 		t.Fatal(err)
 	}
-	room := domain.Room{ID: "room", Game: "reaction", RulesVersion: 1, PlayerIDs: []string{"host", "guest"}, ExpiresAt: time.Now().Add(time.Minute)}
+	room := domain.Room{ID: "room", Game: "reaction", RulesVersion: 1, Capacity: 2, PlayerIDs: []string{"host", "guest"}, ExpiresAt: time.Now().Add(time.Minute)}
 	live := NewBattleRooms(fixedRoom{room}, registry)
 	t.Cleanup(func() { _ = live.Close() })
 	host, err := live.Attach(room, "host")
@@ -120,7 +189,7 @@ func TestBattleTimerProcessesEarlierReceivedTapsInOrder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	room := domain.Room{ID: "room", Game: "reaction", RulesVersion: 1, PlayerIDs: []string{"host", "guest"}, ExpiresAt: time.Now().Add(time.Minute)}
+	room := domain.Room{ID: "room", Game: "reaction", RulesVersion: 1, Capacity: 2, PlayerIDs: []string{"host", "guest"}, ExpiresAt: time.Now().Add(time.Minute)}
 	live := NewBattleRooms(fixedRoom{room}, registry)
 	t.Cleanup(func() { _ = live.Close() })
 	host, err := live.Attach(room, "host")

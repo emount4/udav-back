@@ -4,10 +4,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -24,7 +26,7 @@ import (
 )
 
 type BattleCodes interface {
-	CreateForGame(ctx context.Context, userID, game string) (domain.Room, error)
+	CreateForGame(ctx context.Context, userID, game string, capacity int) (domain.Room, error)
 	Join(ctx context.Context, userID, code string) (domain.Room, error)
 }
 
@@ -54,17 +56,37 @@ func RegisterBattleRoutes(routes router.Registrar, h *BattleHandler, access auth
 }
 
 var errBattleGame = apperror.New(apperror.InvalidInput, "INVALID_BATTLE_GAME", "Передайте JSON с идентификатором игры")
+var errBattleCapacity = apperror.New(apperror.InvalidInput, "INVALID_ROOM_CAPACITY", "Выберите доступный для игры размер комнаты")
 
 func (h *BattleHandler) create(w http.ResponseWriter, r *http.Request, userID string) {
 	var input struct {
-		Game string `json:"game"`
+		Game     string          `json:"game"`
+		Capacity json.RawMessage `json:"capacity"`
 	}
-	if !decodeRoomRequest(w, r, &input) || input.Game == "" {
+	if !decodeRoomRequest(w, r, &input) || input.Game == "" || strings.ContainsRune(input.Game, 0) {
 		response.WriteError(w, r, h.log, errBattleGame)
 		return
 	}
-	h.writeCode(w, r, userID, input.Game, http.StatusCreated, func(codes BattleCodes) (domain.Room, error) {
-		return codes.CreateForGame(r.Context(), userID, input.Game)
+	capacity := domain.DefaultRoomCapacity
+	if input.Capacity != nil {
+		var requested int
+		if err := json.Unmarshal(input.Capacity, &requested); err != nil || requested < domain.DefaultRoomCapacity {
+			response.WriteError(w, r, h.log, errBattleCapacity)
+			return
+		}
+		capacity = requested
+	}
+	fingerprint := input.Game
+	if capacity != domain.DefaultRoomCapacity {
+		// Сохраняем прежний отпечаток для двухместного контракта и его записанных повторов.
+		fingerprint += "\x00" + strconv.Itoa(capacity)
+	}
+	h.writeCode(w, r, userID, fingerprint, http.StatusCreated, func(codes BattleCodes) (domain.Room, error) {
+		room, err := codes.CreateForGame(r.Context(), userID, input.Game, capacity)
+		if errors.Is(err, domain.ErrCapacity) {
+			return domain.Room{}, errBattleCapacity
+		}
+		return room, err
 	})
 }
 
@@ -143,11 +165,12 @@ type codeResponse struct {
 	Game         string   `json:"game"`
 	Mode         string   `json:"mode"`
 	RulesVersion int      `json:"rulesVersion"`
+	Capacity     int      `json:"capacity"`
 	PlayerIDs    []string `json:"playerIds"`
 }
 
 func battleCode(room domain.Room) codeResponse {
-	return codeResponse{BattleID: room.ID, Code: room.Code, ExpiresAt: response.UTCMillis(room.ExpiresAt), Game: room.Game, Mode: "friendly", RulesVersion: room.RulesVersion, PlayerIDs: room.PlayerIDs}
+	return codeResponse{BattleID: room.ID, Code: room.Code, ExpiresAt: response.UTCMillis(room.ExpiresAt), Game: room.Game, Mode: "friendly", RulesVersion: room.RulesVersion, Capacity: room.Capacity, PlayerIDs: room.PlayerIDs}
 }
 
 func (h *BattleHandler) snapshot(w http.ResponseWriter, r *http.Request, userID string) {
@@ -177,6 +200,7 @@ type battleSnapshot struct {
 	Game                  string           `json:"game"`
 	Mode                  string           `json:"mode"`
 	RulesVersion          int              `json:"rulesVersion"`
+	Capacity              int              `json:"capacity,omitempty"`
 	Phase                 domain.RoomPhase `json:"phase"`
 	StartsAt              string           `json:"startsAt,omitempty"`
 	Players               []playerState    `json:"players"`
@@ -190,7 +214,7 @@ type battleSnapshot struct {
 
 func newBattleSnapshot(state domain.RoomState, now time.Time) battleSnapshot {
 	snapshot := battleSnapshot{
-		Game: state.Game, Mode: "friendly", RulesVersion: state.RulesVersion, Phase: state.Phase,
+		Game: state.Game, Mode: "friendly", RulesVersion: state.RulesVersion, Capacity: state.Capacity, Phase: state.Phase,
 		Players: make([]playerState, 0, len(state.Players)), LastAcceptedClientSeq: state.LastAcceptedClientSeq,
 	}
 	if state.StartsAt != nil {

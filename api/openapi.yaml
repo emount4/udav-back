@@ -159,7 +159,9 @@ paths:
       description: >
         Создаёт комнату на 10 минут. С Idempotency-Key сервер 24 часа воспроизводит
         исходный успешный ответ, включая прежний код, срок и rulesVersion.
-        Для новой комнаты shake сервер выбирает правила версии 2.
+        По умолчанию комната рассчитана на двоих. shake использует версию 2
+        для двух игроков и версию 3 для трёх или четырёх. У reaction и memory
+        допустима только вместимость 2. Недопустимая вместимость даёт INVALID_ROOM_CAPACITY.
       security:
         - bearer: []
       parameters:
@@ -168,12 +170,22 @@ paths:
         required: true
         content:
           application/json:
+            examples:
+              duel: {value: {game: shake}}
+              group: {value: {game: shake, capacity: 4}}
             schema:
               type: object
               required: [game]
               additionalProperties: false
               properties:
                 game: {$ref: '#/components/schemas/Game'}
+                capacity: {type: integer, minimum: 2, maximum: 4, default: 2}
+              if:
+                properties:
+                  game: {enum: [reaction, memory]}
+              then:
+                properties:
+                  capacity: {const: 2}
       responses:
         '201': {$ref: '#/components/responses/BattleCode'}
         '400': {$ref: '#/components/responses/InvalidRequest'}
@@ -184,7 +196,10 @@ paths:
   /v1/battle-codes/join:
     post:
       operationId: joinBattleCode
-      description: С Idempotency-Key повтор воспроизводит исходный состав участников.
+      description: >
+        Присоединяет игрока, пока в комнате есть свободное место и отсчёт ещё не начался.
+        Следующий новый участник получает ROOM_FULL. Повторный вход участника возвращает
+        комнату, а повтор с Idempotency-Key воспроизводит исходный ответ.
       security:
         - bearer: []
       parameters:
@@ -491,6 +506,11 @@ components:
         game: {$ref: '#/components/schemas/Game'}
         mode: {const: friendly}
         rulesVersion: {type: integer, minimum: 1}
+        capacity:
+          type: integer
+          minimum: 2
+          maximum: 4
+          description: В сохранённых ответах до появления поля вместимость равна 2.
         playerIds:
           type: array
           items: {type: string, format: uuid}
@@ -511,6 +531,7 @@ components:
         game: {$ref: '#/components/schemas/Game'}
         mode: {const: friendly}
         rulesVersion: {type: integer, minimum: 1}
+        capacity: {type: integer, minimum: 2, maximum: 4}
         phase: {enum: [waiting, countdown, active, finished]}
         startsAt: {$ref: '#/components/schemas/MillisUTC'}
         players:
@@ -529,6 +550,7 @@ components:
         userId: {type: string, format: uuid}
         connected: {type: boolean}
         ready: {type: boolean}
+        eliminated: {type: boolean, description: Участник выбыл из активной групповой игры.}
         progress: {type: number, minimum: 0, maximum: 100}
         score: {type: integer, minimum: 0}
         entered: {type: integer, minimum: 0}

@@ -15,6 +15,8 @@ import (
 const ID = "shake"
 const LegacyVersion = 1
 const AlternatingVersion = 2
+const GroupVersion = 3
+const maxGroupPlayers = 4
 
 const (
 	matchDuration   = 120 * time.Second
@@ -30,34 +32,50 @@ func New() *Module { return &Module{version: LegacyVersion} }
 
 func NewV2() *Module { return &Module{version: AlternatingVersion} }
 
+func NewV3() *Module { return &Module{version: GroupVersion} }
+
 func (m *Module) Definition() domain.Definition {
-	return domain.Definition{ID: ID, MinPlayers: 2, MaxPlayers: 2, Duration: matchDuration, RulesVersion: m.version}
+	definition := domain.Definition{ID: ID, MinPlayers: 2, MaxPlayers: 2, Duration: matchDuration, RulesVersion: m.version}
+	if m.version == GroupVersion {
+		definition.MinPlayers, definition.MaxPlayers = 3, maxGroupPlayers
+	}
+	return definition
 }
 
 func (m *Module) New(players []string) (domain.Game, error) {
-	if len(players) < 1 || len(players) > 2 || players[0] == "" || (len(players) == 2 && (players[1] == "" || players[0] == players[1])) {
+	if len(players) < 1 || len(players) > m.Definition().MaxPlayers {
 		return nil, fmt.Errorf("create tryasi game: invalid players")
 	}
-	return &game{ids: slices.Clone(players), alternating: m.version == AlternatingVersion}, nil
+	for i, user := range players {
+		if user == "" || slices.Contains(players[:i], user) {
+			return nil, fmt.Errorf("create tryasi game: invalid player at seat %d", i+1)
+		}
+	}
+	g := &game{ids: slices.Clone(players), players: make([]matchPlayer, len(players)), alternating: m.version != LegacyVersion}
+	if m.version == GroupVersion {
+		return &groupGame{game: g}, nil
+	}
+	return g, nil
 }
 
 type game struct {
 	ids         []string
-	players     [2]matchPlayer
+	players     []matchPlayer
 	elapsed     time.Duration
 	result      *result
 	alternating bool
 }
 
 type matchPlayer struct {
-	progress  float64
-	lastHit   time.Duration
-	lastSeq   uint64
-	lastN     uint64
-	elapsedMS int64
-	direction int
-	pending   int
-	bucket    []stroke
+	progress   float64
+	lastHit    time.Duration
+	lastSeq    uint64
+	lastN      uint64
+	elapsedMS  int64
+	direction  int
+	pending    int
+	bucket     []stroke
+	eliminated bool
 }
 
 type stroke struct {
@@ -87,6 +105,9 @@ func (g *game) Handle(userID string, action domain.Action, elapsed time.Duration
 		return nil
 	}
 	player := &g.players[index]
+	if player.eliminated {
+		return domain.ErrInvalidAction
+	}
 	if action.Sequence <= player.lastSeq {
 		return nil
 	}
@@ -126,8 +147,10 @@ func (g *game) Advance(elapsed time.Duration) domain.Update {
 	if g.alternating {
 		g.advanceTicks(elapsed)
 		update := g.snapshot()
-		if g.result == nil {
+		if g.result == nil && g.elapsed < matchDuration {
 			update.NextUpdate = g.elapsed + alternatingTick - max(elapsed, g.elapsed)
+		} else {
+			update.NextUpdate = 0
 		}
 		return update
 	}
@@ -146,8 +169,14 @@ func (g *game) advanceTicks(elapsed time.Duration) {
 }
 
 func (g *game) applyTick(elapsed time.Duration) {
-	for i := range g.ids {
+	remaining := 0
+	highest := 0.0
+	for i := range g.players {
 		player := &g.players[i]
+		if player.eliminated {
+			continue
+		}
+		remaining++
 		if g.alternating && len(player.bucket) > 0 {
 			slices.SortStableFunc(player.bucket, compareStrokes)
 			for _, stroke := range player.bucket {
@@ -156,20 +185,24 @@ func (g *game) applyTick(elapsed time.Duration) {
 			player.bucket = player.bucket[:0]
 		}
 		player.advance(g.elapsed, elapsed)
+		highest = max(highest, player.progress)
 	}
 	g.elapsed = elapsed
-	first, second := g.players[0].progress, g.players[1].progress
-	if first >= 100 || second >= 100 || elapsed >= matchDuration {
-		g.result = &result{Outcome: "draw"}
-		if math.Abs(first-second) > 1e-9 {
-			index := 0
-			if second > first {
-				index = 1
-			}
-			winner := g.ids[index]
-			g.result = &result{Outcome: "win", WinnerID: &winner}
-		}
+	if remaining < 2 || (highest < 100 && elapsed < matchDuration) {
+		return
 	}
+	winner := -1
+	for i, player := range g.players {
+		if player.eliminated || math.Abs(highest-player.progress) > 1e-9 {
+			continue
+		}
+		if winner >= 0 {
+			g.result = &result{Outcome: "draw"}
+			return
+		}
+		winner = i
+	}
+	g.result = &result{Outcome: "win", WinnerID: &g.ids[winner]}
 }
 
 func (g *game) Cancel() domain.Update {

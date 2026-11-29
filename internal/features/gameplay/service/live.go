@@ -49,26 +49,28 @@ type connectionTicket struct {
 }
 
 type lobby struct {
-	inbox          commandInbox
-	players        []string
-	peers          map[string]*subscription
-	sequence       uint64
-	startsAt       *time.Time
-	expiresAt      time.Time
-	timer          *time.Timer
-	game           domain.Game
-	definition     domain.Definition
-	modern         bool
-	update         domain.Update
-	result         *domain.BattleResult
-	pendingResult  *domain.BattleResult
-	finalSent      bool
-	releasePending bool
-	inputs         map[string]*playerInput
-	absent         map[string]time.Time
-	graceTimer     *time.Timer
-	active         bool
-	lastSent       time.Time
+	inbox                 commandInbox
+	players               []string
+	capacity              int
+	peers                 map[string]*subscription
+	sequence              uint64
+	startsAt              *time.Time
+	expiresAt             time.Time
+	timer                 *time.Timer
+	game                  domain.Game
+	definition            domain.Definition
+	modern                bool
+	update                domain.Update
+	result                *domain.BattleResult
+	pendingResult         *domain.BattleResult
+	finalSent             bool
+	releasePending        bool
+	inputs                map[string]*playerInput
+	absent                map[string]time.Time
+	lastEliminationReason string
+	graceTimer            *time.Timer
+	active                bool
+	lastSent              time.Time
 }
 
 type subscription struct {
@@ -147,7 +149,8 @@ func (s *LiveRooms) RedeemTicket(ctx context.Context, raw string) (domain.Room, 
 
 func (s *LiveRooms) Attach(room domain.Room, userID string) (domain.LiveSession, error) {
 	var module domain.Module
-	definition := domain.Definition{ID: room.Game, RulesVersion: room.RulesVersion, MaxPlayers: 2}
+	definition := domain.Definition{ID: room.Game, RulesVersion: room.RulesVersion}
+	modern := s.games != nil
 	if room.Result == nil {
 		var err error
 		module, err = s.selectModule(room)
@@ -155,16 +158,20 @@ func (s *LiveRooms) Attach(room domain.Room, userID string) (domain.LiveSession,
 			return nil, err
 		}
 		definition = module.Definition()
+		if len(room.PlayerIDs) > definition.MaxPlayers ||
+			(modern && (room.Capacity < definition.MinPlayers || room.Capacity > definition.MaxPlayers || len(room.PlayerIDs) > room.Capacity)) {
+			return nil, errLiveUnavailable
+		}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := time.Now()
-	if s.closed || !now.Before(room.ExpiresAt) || !slices.Contains(room.PlayerIDs, userID) || len(room.PlayerIDs) > definition.MaxPlayers {
+	if s.closed || !now.Before(room.ExpiresAt) || !slices.Contains(room.PlayerIDs, userID) {
 		return nil, errLiveUnavailable
 	}
 	active := s.lobbies[room.ID]
 	if active == nil {
-		active = newLobby(room, definition, s.games != nil)
+		active = newLobby(room, definition, modern)
 		s.lobbies[room.ID] = active
 	}
 	if room.Result != nil && active.result == nil {
@@ -174,7 +181,7 @@ func (s *LiveRooms) Attach(room domain.Room, userID string) (domain.LiveSession,
 	if active.peers[userID] != nil {
 		return nil, errAlreadyConnected
 	}
-	// Запоздавший снимок комнаты не должен удалить уже известного второго игрока.
+	// Запоздавший снимок комнаты может содержать только часть уже известного состава.
 	if len(room.PlayerIDs) > len(active.players) {
 		if active.startsAt != nil || active.update.Result != nil {
 			return nil, errLiveUnavailable
@@ -201,7 +208,9 @@ func (s *LiveRooms) Attach(room domain.Room, userID string) (domain.LiveSession,
 	}
 	peer := &subscription{live: s, lobby: active, roomID: room.ID, userID: userID, states: make(chan domain.RoomState, capacity), done: make(chan struct{})}
 	active.peers[userID] = peer
-	active.broadcast(room.ID, now)
+	if !s.finishGroupAfterElimination(room.ID, active, now) {
+		active.broadcast(room.ID, now)
+	}
 	return peer, nil
 }
 
@@ -220,20 +229,14 @@ func (p *subscription) Ready() {
 }
 
 func (s *LiveRooms) ready(p *subscription, active *lobby, now time.Time) string {
-	if active == nil || active.peers[p.userID] != p || p.ready || active.update.Result != nil {
+	if active == nil || active.peers[p.userID] != p || p.ready || active.startsAt != nil || active.update.Result != nil {
 		return ""
 	}
 	if active.releasePending {
 		return "BATTLE_STORAGE_UNAVAILABLE"
 	}
 	p.ready = true
-	if len(active.peers) >= active.definition.MinPlayers && len(active.peers) == len(active.players) {
-		for _, peer := range active.peers {
-			if !peer.ready {
-				active.broadcast(p.roomID, now)
-				return ""
-			}
-		}
+	if active.allReady() {
 		at := now.Add(countdown)
 		duration := active.definition.Duration
 		if active.modern {
@@ -259,6 +262,19 @@ func (s *LiveRooms) ready(p *subscription, active *lobby, now time.Time) string 
 	return ""
 }
 
+func (l *lobby) allReady() bool {
+	players := len(l.players)
+	if players < l.definition.MinPlayers || len(l.peers) != players || (l.modern && players != l.capacity) {
+		return false
+	}
+	for _, peer := range l.peers {
+		if !peer.ready {
+			return false
+		}
+	}
+	return true
+}
+
 func (p *subscription) Close() {
 	s := p.live
 	s.mu.Lock()
@@ -281,6 +297,10 @@ func (p *subscription) Close() {
 	}
 	if active.startsAt != nil && !now.Before(*active.startsAt) {
 		if active.modern {
+			if active.eliminated(p.userID) {
+				active.broadcast(p.roomID, now)
+				return
+			}
 			active.absent[p.userID] = now.Add(reconnectGrace)
 			s.scheduleGrace(p.roomID, active)
 			active.broadcast(p.roomID, now)
@@ -363,11 +383,12 @@ func (l *lobby) snapshot(roomID string, now time.Time) domain.RoomState {
 	for _, id := range l.players {
 		peer := l.peers[id]
 		state.Players = append(state.Players, domain.PlayerState{
-			UserID: id, Connected: peer != nil, Ready: peer != nil && peer.ready, Data: l.update.Players[id],
+			UserID: id, Connected: peer != nil, Ready: peer != nil && peer.ready, Eliminated: l.eliminated(id), Data: l.update.Players[id],
 		})
 	}
 	if l.modern {
 		state.Game, state.RulesVersion = l.definition.ID, l.definition.RulesVersion
+		state.Capacity = l.capacity
 		if l.active && l.startsAt != nil {
 			state.Round = l.update.Round
 		}

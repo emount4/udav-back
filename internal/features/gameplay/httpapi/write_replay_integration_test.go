@@ -65,10 +65,12 @@ func TestBattleWriteReplay(t *testing.T) {
 		return session.Token
 	}
 	type battle struct {
-		ID        string   `json:"battleId"`
-		Code      string   `json:"code"`
-		ExpiresAt string   `json:"expiresAt"`
-		PlayerIDs []string `json:"playerIds"`
+		ID           string   `json:"battleId"`
+		Code         string   `json:"code"`
+		ExpiresAt    string   `json:"expiresAt"`
+		PlayerIDs    []string `json:"playerIds"`
+		Capacity     int      `json:"capacity"`
+		RulesVersion int      `json:"rulesVersion"`
 	}
 	decodeBattle := func(out reply) battle {
 		t.Helper()
@@ -99,6 +101,9 @@ func TestBattleWriteReplay(t *testing.T) {
 		t.Fatal("concurrent request returned a different response")
 	}
 	room := decodeBattle(a)
+	if room.Capacity != 2 || room.RulesVersion != 2 {
+		t.Fatalf("default shake room must still use the duel rules: %+v", room)
+	}
 	if !regexp.MustCompile(`\.\d{3}Z$`).MatchString(room.ExpiresAt) {
 		t.Fatalf("expected UTC milliseconds, got %q", room.ExpiresAt)
 	}
@@ -131,9 +136,67 @@ func TestBattleWriteReplay(t *testing.T) {
 	if !bytes.Equal(a.body, replayedCreate.body) {
 		t.Fatal("replayed create read the new roster instead of returning the original response")
 	}
+	explicitDuel := call(create, `{"game":"shake","capacity":2}`, host, key)
+	requireStatus(explicitDuel, http.StatusCreated)
+	if !bytes.Equal(a.body, explicitDuel.body) {
+		t.Fatal("explicit default capacity did not replay the existing duel")
+	}
+	groupKey := uuid.NewString()
+	group := call(create, `{"game":"shake","capacity":4}`, host, groupKey)
+	requireStatus(group, http.StatusCreated)
+	if got := decodeBattle(group); got.Capacity != 4 || got.RulesVersion != 3 {
+		t.Fatalf("group should use the group rules: %+v", got)
+	}
+	changedCapacity := call(create, `{"game":"shake","capacity":3}`, host, groupKey)
+	requireStatus(changedCapacity, http.StatusConflict)
+	if !bytes.Contains(changedCapacity.body, []byte(`"code":"IDEMPOTENCY_CONFLICT"`)) {
+		t.Fatal("capacity change with the same key must be rejected")
+	}
+	for _, invalid := range []string{
+		`{"game":"shake","capacity":null}`, `{"game":"shake","capacity":5}`,
+		`{"game":"reaction","capacity":3}`, `{"game":"memory","capacity":4}`,
+	} {
+		response := call(create, invalid, host, "")
+		requireStatus(response, http.StatusBadRequest)
+		if !bytes.Contains(response.body, []byte(`"code":"INVALID_ROOM_CAPACITY"`)) {
+			t.Fatalf("expected capacity error for %s", invalid)
+		}
+	}
 	rollbackKey := uuid.NewString()
 	requireStatus(call(create, `{"game":"missing"}`, host, rollbackKey), http.StatusBadRequest)
 	requireStatus(call(create, shake, host, rollbackKey), http.StatusCreated)
 	requireStatus(call(create, shake, host, "bad-key"), http.StatusBadRequest)
 	requireStatus(call(create, shake, host, ""), http.StatusCreated)
+
+	// Разные запросы без ключей спорят за последнее место одной комнаты.
+	openRoom := decodeBattle(other)
+	openCode := fmt.Sprintf(`{"code":%q}`, openRoom.Code)
+	contenders := [2]string{host, guest()}
+	start = make(chan struct{})
+	for _, token := range contenders {
+		go func() {
+			<-start
+			results <- call(join, openCode, token, "")
+		}()
+	}
+	close(start)
+	wins, full := 0, 0
+	for range contenders {
+		out := <-results
+		switch {
+		case out.err == nil && out.status == http.StatusOK:
+			joined := decodeBattle(out)
+			if joined.ID != openRoom.ID || len(joined.PlayerIDs) != 2 {
+				t.Fatalf("invalid room roster after concurrent join: %+v", joined)
+			}
+			wins++
+		case out.err == nil && out.status == http.StatusConflict && bytes.Contains(out.body, []byte(`"code":"ROOM_FULL"`)):
+			full++
+		default:
+			t.Fatalf("unexpected concurrent join: HTTP %d, error %v, body %s", out.status, out.err, out.body)
+		}
+	}
+	if wins != 1 || full != 1 {
+		t.Fatalf("one last place must yield one success and one rejection: %d successes, %d rejections", wins, full)
+	}
 }

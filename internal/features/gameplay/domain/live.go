@@ -12,10 +12,11 @@ const (
 )
 
 type PlayerState struct {
-	UserID    string
-	Connected bool
-	Ready     bool
-	Data      any
+	UserID     string
+	Connected  bool
+	Ready      bool
+	Eliminated bool
+	Data       any
 }
 
 type RoomState struct {
@@ -28,6 +29,7 @@ type RoomState struct {
 	Result                any
 	Game                  string
 	RulesVersion          int
+	Capacity              int
 	Round                 *RoundState
 	LastAcceptedClientSeq uint64
 	EventType             string

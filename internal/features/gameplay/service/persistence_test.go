@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -15,16 +16,16 @@ type matchPersistence struct {
 	domain.MatchStore
 	err      error
 	result   domain.BattleResult
-	reserved bool
+	reserved []string
 }
 
-func (m *matchPersistence) Reserve(context.Context, string) error {
-	m.reserved = true
+func (m *matchPersistence) Reserve(_ context.Context, _ string, playerIDs []string) error {
+	m.reserved = slices.Clone(playerIDs)
 	return nil
 }
 
 func (m *matchPersistence) Release(context.Context, string) error {
-	m.reserved = false
+	m.reserved = nil
 	return nil
 }
 
@@ -90,7 +91,7 @@ func TestPersistentSnapshotSurvivesRoomExpiry(t *testing.T) {
 }
 
 func TestPersistentCountdownReleasesReservationOnDisconnect(t *testing.T) {
-	room := domain.Room{ID: "room", Game: tryasi.ID, RulesVersion: 1, PlayerIDs: []string{"host", "guest"}, ExpiresAt: time.Now().Add(5 * time.Minute)}
+	room := domain.Room{ID: "room", Game: tryasi.ID, RulesVersion: 1, Capacity: 2, PlayerIDs: []string{"host", "guest"}, ExpiresAt: time.Now().Add(5 * time.Minute)}
 	games, err := NewRegistry(tryasi.New())
 	if err != nil {
 		t.Fatal(err)
@@ -112,15 +113,77 @@ func TestPersistentCountdownReleasesReservationOnDisconnect(t *testing.T) {
 	live.mu.Lock()
 	reserved := matches.reserved
 	live.mu.Unlock()
-	if !reserved {
-		t.Fatal("countdown started without reservation")
+	if !slices.Equal(reserved, room.PlayerIDs) {
+		t.Fatalf("countdown reserved a different roster: %v", reserved)
 	}
 	guest.Close()
 	live.mu.Lock()
 	reserved = matches.reserved
 	state := live.lobbies[room.ID].snapshot(room.ID, time.Now())
 	live.mu.Unlock()
-	if reserved || state.Phase != domain.PhaseWaiting || state.Players[0].Ready {
+	if len(reserved) != 0 || state.Phase != domain.PhaseWaiting || state.Players[0].Ready {
 		t.Fatalf("countdown did not release reservation and readiness: %+v", state)
 	}
+}
+
+func TestGroupCountdownRequiresAllSeatsAndReadiness(t *testing.T) {
+	room := domain.Room{
+		ID: "group", Game: "answer", RulesVersion: 1, Capacity: 3,
+		PlayerIDs: []string{"host", "second", "third"}, ExpiresAt: time.Now().Add(time.Minute),
+	}
+	games, err := NewRegistry(answerModule{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	matches := &matchPersistence{}
+	live := NewBattleRooms(fixedRoom{room}, games)
+	live.matches, live.log = matches, testsupport.Logger{}
+	t.Cleanup(func() { _ = live.Close() })
+
+	attach := func(roster domain.Room, userID string) domain.LiveSession {
+		t.Helper()
+		peer, err := live.Attach(roster, userID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return peer
+	}
+	assertCountdown := func(want bool) {
+		t.Helper()
+		live.mu.Lock()
+		defer live.mu.Unlock()
+		lobby := live.lobbies[room.ID]
+		if (lobby.startsAt != nil) != want {
+			t.Fatalf("unexpected countdown: want %v, got %v", want, lobby.startsAt)
+		}
+		var wantRoster []string
+		if want {
+			wantRoster = room.PlayerIDs
+		}
+		if !slices.Equal(matches.reserved, wantRoster) {
+			t.Fatalf("unexpected reservations: %v", matches.reserved)
+		}
+	}
+
+	partial := room
+	partial.PlayerIDs = room.PlayerIDs[:2]
+	host := attach(partial, "host")
+	second := attach(partial, "second")
+	host.Ready()
+	second.Ready()
+	assertCountdown(false)
+
+	third := attach(room, "third")
+	assertCountdown(false)
+	third.Ready()
+	assertCountdown(true)
+
+	third.Close()
+	assertCountdown(false)
+	third = attach(room, "third")
+	third.Ready()
+	assertCountdown(false)
+	host.Ready()
+	second.Ready()
+	assertCountdown(true)
 }

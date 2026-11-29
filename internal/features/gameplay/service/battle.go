@@ -32,7 +32,7 @@ type actionReceipt struct {
 }
 
 func newLobby(room domain.Room, definition domain.Definition, modern bool) *lobby {
-	l := &lobby{peers: make(map[string]*subscription), expiresAt: room.ExpiresAt, definition: definition, modern: modern}
+	l := &lobby{peers: make(map[string]*subscription), capacity: room.Capacity, expiresAt: room.ExpiresAt, definition: definition, modern: modern}
 	if modern {
 		l.inputs = make(map[string]*playerInput)
 		l.absent = make(map[string]time.Time)
@@ -78,6 +78,7 @@ func (s *LiveRooms) Snapshot(ctx context.Context, userID, id string) (domain.Roo
 	if l == nil {
 		l = &lobby{
 			modern:     true,
+			capacity:   room.Capacity,
 			definition: domain.Definition{ID: room.Game, RulesVersion: room.RulesVersion},
 		}
 	}
@@ -161,6 +162,9 @@ func (s *LiveRooms) refreshRound(id string, l *lobby, now time.Time) {
 func (s *LiveRooms) applyCommand(p *subscription, l *lobby, action domain.Action, now time.Time, input *playerInput) string {
 	if l.update.Result != nil {
 		return "BATTLE_FINISHED"
+	}
+	if l.eliminated(p.userID) {
+		return "INVALID_PHASE"
 	}
 	switch action.Type {
 	case "battle.ready":

@@ -197,6 +197,7 @@ components:
               payload: {$ref: './openapi.yaml#/components/schemas/Outcome'}
     ready:
       name: battle.ready
+      description: Отсчёт начинается после заполнения комнаты и готовности всех участников.
       payload:
         allOf:
           - {$ref: '#/components/schemas/CommandEnvelope'}
@@ -205,6 +206,9 @@ components:
               type: {const: battle.ready}
     leave:
       name: battle.leave
+      description: >
+        В активной группе shake v3 выбывает отправитель. Остальные продолжают,
+        а финал содержит исходный состав. До начала игры выход отменяет комнату.
       payload:
         allOf:
           - {$ref: '#/components/schemas/CommandEnvelope'}
@@ -223,8 +227,8 @@ components:
     strokes:
       name: battle.strokes
       description: >
-        Новые комнаты shake получают rulesVersion 2. Сервер сортирует движения
-        по n внутри тика 100 мс, проверяет интервал 180 мс, чередование направления
+        У дуэлей shake rulesVersion 2, у комнат на трёх или четырёх игроков — 3.
+        Сервер сортирует движения по n внутри тика 100 мс, проверяет интервал 180 мс, чередование направления
         и допуск elapsedMs от −1000 до +100 мс относительно момента приёма.
         Комнаты, созданные с версией 1, используют записанную версию правил.
       payload:
@@ -257,6 +261,7 @@ components:
               payload: {$ref: '#/components/schemas/MemoryPress'}
     state:
       name: battle.state
+      description: Снимок содержит вместимость и состав. У выбывших в группе есть eliminated.
       payload:
         allOf:
           - {$ref: '#/components/schemas/ServerEnvelope'}
@@ -267,6 +272,7 @@ components:
               payload: {$ref: './openapi.yaml#/components/schemas/BattleState'}
     finished:
       name: battle.finished
+      description: Сохранённый итог с одним resultId и счётом всех участников.
       payload:
         allOf:
           - {$ref: '#/components/schemas/ServerEnvelope'}

@@ -211,6 +211,9 @@ func (p playerState) MarshalJSON() ([]byte, error) {
 	fields["userId"] = userID
 	fields["connected"] = json.RawMessage(strconv.FormatBool(p.player.Connected))
 	fields["ready"] = json.RawMessage(strconv.FormatBool(p.player.Ready))
+	if p.player.Eliminated {
+		fields["eliminated"] = json.RawMessage("true")
+	}
 	body, err := json.Marshal(fields)
 	if err != nil {
 		return nil, fmt.Errorf("encode player state: %w", err)

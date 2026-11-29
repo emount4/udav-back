@@ -65,6 +65,12 @@ type ActionDriven interface {
 	AdvanceOnAction()
 }
 
+type EliminationGame interface {
+	Game
+	Eliminate(userID string)
+	Eliminated(userID string) bool
+}
+
 type Module interface {
 	Definition() Definition
 	// New создаёт изолированную игру. Состав может быть неполным, пока комната собирает участников.

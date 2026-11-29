@@ -13,21 +13,23 @@ import (
 )
 
 const roomTTL = 10 * time.Minute
+const maxRoomCodeAttempts = 8
 
 var (
 	errRoomMissing = apperror.New(apperror.NotFound, "ROOM_NOT_FOUND", "Комната не найдена или срок кода истёк")
-	errRoomFull    = apperror.New(apperror.Conflict, "ROOM_FULL", "В комнате уже два игрока")
+	errRoomFull    = apperror.New(apperror.Conflict, "ROOM_FULL", "В комнате нет свободных мест")
+	errDemoFull    = apperror.New(apperror.Conflict, "ROOM_FULL", "В комнате уже два игрока")
 	errRoomLimit   = apperror.New(apperror.Unavailable, "ROOM_LIMIT", "Сейчас нельзя создать новую комнату")
 )
 
 type Rooms struct {
 	store  domain.RoomStore
-	games  latestModuleFinder
+	games  capacityModuleFinder
 	legacy domain.Definition
 }
 
-type latestModuleFinder interface {
-	Latest(string) (domain.Module, error)
+type capacityModuleFinder interface {
+	ForCapacity(string, int) (domain.Module, error)
 }
 
 func NewRooms(store domain.RoomStore, legacy domain.Definition) *Rooms {
@@ -35,24 +37,28 @@ func NewRooms(store domain.RoomStore, legacy domain.Definition) *Rooms {
 }
 
 func (s *Rooms) Create(ctx context.Context, userID string) (domain.Room, error) {
-	return s.create(ctx, userID, s.legacy.ID, s.legacy.RulesVersion)
+	return s.create(ctx, userID, s.legacy, domain.DefaultRoomCapacity)
 }
 
-func NewBattleCodes(store domain.RoomStore, games latestModuleFinder) *Rooms {
+func NewBattleCodes(store domain.RoomStore, games capacityModuleFinder) *Rooms {
 	return &Rooms{store: store, games: games}
 }
 
-func (s *Rooms) CreateForGame(ctx context.Context, userID, game string) (domain.Room, error) {
-	module, err := s.games.Latest(game)
-	if err != nil {
+func (s *Rooms) CreateForGame(ctx context.Context, userID, game string, capacity int) (domain.Room, error) {
+	module, err := s.games.ForCapacity(game, capacity)
+	if errors.Is(err, errGameNotRegistered) {
 		return domain.Room{}, apperror.New(apperror.InvalidInput, "UNKNOWN_GAME", "Выберите доступную игру")
 	}
-	return s.create(ctx, userID, game, module.Definition().RulesVersion)
+	if err != nil {
+		return domain.Room{}, fmt.Errorf("select battle rules for room capacity: %w", err)
+	}
+	return s.create(ctx, userID, module.Definition(), capacity)
 }
 
-func (s *Rooms) create(ctx context.Context, userID, game string, version int) (domain.Room, error) {
-	for range 8 {
-		room, err := s.store.CreateRoom(ctx, userID, rand.Text()[:6], game, version, roomTTL)
+func (s *Rooms) create(ctx context.Context, userID string, definition domain.Definition, capacity int) (domain.Room, error) {
+	spec := domain.RoomSpec{Game: definition.ID, RulesVersion: definition.RulesVersion, Capacity: capacity, TTL: roomTTL}
+	for range maxRoomCodeAttempts {
+		room, err := s.store.CreateRoom(ctx, userID, rand.Text()[:6], spec)
 		if errors.Is(err, domain.ErrCodeTaken) {
 			continue
 		}
@@ -70,6 +76,9 @@ func (s *Rooms) Join(ctx context.Context, userID, code string) (domain.Room, err
 	case errors.Is(err, domain.ErrRoomNotFound):
 		return domain.Room{}, errRoomMissing
 	case errors.Is(err, domain.ErrRoomFull):
+		if s.games == nil {
+			return domain.Room{}, errDemoFull
+		}
 		return domain.Room{}, errRoomFull
 	case err != nil:
 		return domain.Room{}, fmt.Errorf("join battle room: %w", err)

@@ -34,9 +34,12 @@ func (s *LiveRooms) reserveBattle(id string, l *lobby) string {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), matchWriteTimeout)
 	defer cancel()
-	err := s.matches.Reserve(ctx, id)
+	err := s.matches.Reserve(ctx, id, l.players)
 	if errors.Is(err, domain.ErrPlayerBusy) {
 		return "BATTLE_PLAYER_BUSY"
+	}
+	if errors.Is(err, domain.ErrRosterChanged) || errors.Is(err, domain.ErrRoomNotFound) {
+		return "INVALID_PHASE"
 	}
 	if err != nil {
 		s.logBattleError(ctx, id, "reserve battle players", err)
@@ -86,6 +89,7 @@ func (l *lobby) loadResult(room domain.Room) {
 	l.releasePending = false
 	l.update.Result = room.Result.Outcome
 	l.players = room.PlayerIDs
+	l.capacity = room.Capacity
 }
 
 func (s *LiveRooms) wakeOutbox() {

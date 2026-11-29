@@ -14,11 +14,11 @@ func TestMatchTickResolvesBothPlayersTogether(t *testing.T) {
 	for _, scenario := range []struct {
 		name            string
 		elapsed         time.Duration
-		players         [2]matchPlayer
+		players         []matchPlayer
 		outcome, winner string
 	}{
-		{"simultaneous finish", time.Second, [2]matchPlayer{{progress: 98, pending: 1}, {progress: 99, pending: 1}}, "draw", ""},
-		{"timeout", matchDuration, [2]matchPlayer{{progress: 30}, {progress: 50}}, "win", "guest"},
+		{"simultaneous finish", time.Second, []matchPlayer{{progress: 98, pending: 1}, {progress: 99, pending: 1}}, "draw", ""},
+		{"timeout", matchDuration, []matchPlayer{{progress: 30}, {progress: 50}}, "win", "guest"},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			game := &game{ids: []string{"host", "guest"}, players: scenario.players, elapsed: scenario.elapsed - matchTick}
@@ -49,7 +49,7 @@ func TestProgressDecaysOnlyAfterGrace(t *testing.T) {
 }
 
 func TestStrokesIgnoreDuplicateSequenceAndTooCloseHits(t *testing.T) {
-	game := &game{ids: []string{"host", "guest"}}
+	game := &game{ids: []string{"host", "guest"}, players: make([]matchPlayer, 2)}
 	for _, input := range []struct {
 		seq, n    uint64
 		ms        int64
@@ -89,7 +89,7 @@ func TestGameRejectsMalformedAndUnknownActions(t *testing.T) {
 }
 
 func TestFinishedGameKeepsResult(t *testing.T) {
-	game := &game{ids: []string{"host", "guest"}}
+	game := &game{ids: []string{"host", "guest"}, players: make([]matchPlayer, 2)}
 	first := game.Advance(matchDuration).Result.(result)
 	canceled := game.Cancel().Result.(result)
 	if first.Outcome != canceled.Outcome {
@@ -140,7 +140,7 @@ func sendStrokes(t *testing.T, g *game, user string, seq uint64, at time.Duratio
 }
 
 func TestV2SortsWithinServerTickAndChecksStrokeLimits(t *testing.T) {
-	g := &game{ids: []string{"host", "guest"}, alternating: true}
+	g := &game{ids: []string{"host", "guest"}, players: make([]matchPlayer, 2), alternating: true}
 	const at = 2 * time.Second
 	sendStrokes(t, g, "host", 1, at, stroke{2, 1180, -1}, stroke{1, 1000, 1})
 	sendStrokes(t, g, "host", 2, at, stroke{4, 1540, 1})
@@ -175,7 +175,7 @@ func TestV2ResolvesAtServerTickBoundary(t *testing.T) {
 		{"next bucket", 100 * time.Millisecond, "win"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			g := &game{ids: []string{"host", "guest"}, alternating: true, players: [2]matchPlayer{{progress: 98}, {progress: 99}}}
+			g := &game{ids: []string{"host", "guest"}, alternating: true, players: []matchPlayer{{progress: 98}, {progress: 99}}}
 			sendStrokes(t, g, "host", 1, 50*time.Millisecond, stroke{1, 50, 1})
 			sendStrokes(t, g, "guest", 1, tc.guestAt, stroke{1, tc.guestAt.Milliseconds(), 1})
 			final := g.Advance(200 * time.Millisecond).Result.(result)
@@ -184,8 +184,42 @@ func TestV2ResolvesAtServerTickBoundary(t *testing.T) {
 			}
 		})
 	}
-	g := &game{ids: []string{"host", "guest"}, alternating: true}
+	g := &game{ids: []string{"host", "guest"}, players: make([]matchPlayer, 2), alternating: true}
 	if update := g.Advance(matchDuration); update.Result.(result).Outcome != "draw" || update.NextUpdate != 0 {
 		t.Fatalf("unexpected timeout: %+v", update)
+	}
+}
+
+func TestGroupDrawForLeadersInOneTick(t *testing.T) {
+	module, err := NewV3().New([]string{"a", "b", "c", "d"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	group := module.(*groupGame)
+	group.players[2].progress, group.players[3].progress = 98, 99
+	sendStrokes(t, group.game, "c", 1, 90*time.Millisecond, stroke{1, 90, 1})
+	sendStrokes(t, group.game, "d", 1, 99*time.Millisecond, stroke{1, 99, -1})
+	update := group.Advance(100 * time.Millisecond)
+	if update.Result.(result).Outcome != "draw" || len(update.Scores) != 4 || update.Scores["c"] != 100 || update.Scores["d"] != 100 {
+		t.Fatalf("unexpected group result: %+v", update)
+	}
+}
+
+func TestGroupTimeoutIgnoresEliminatedLeader(t *testing.T) {
+	module, err := NewV3().New([]string{"a", "b", "c"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	group := module.(*groupGame)
+	start := matchDuration - alternatingTick
+	group.elapsed = start
+	group.players[0] = matchPlayer{progress: 99, lastHit: start}
+	group.players[1] = matchPlayer{progress: 30, lastHit: start}
+	group.players[2] = matchPlayer{progress: 20, lastHit: start}
+	group.Eliminate("a")
+	update := group.Advance(matchDuration)
+	final := update.Result.(result)
+	if final.WinnerID == nil || *final.WinnerID != "b" || update.Scores["a"] != 99 {
+		t.Fatalf("eliminated score changed the winner: %+v", update)
 	}
 }
