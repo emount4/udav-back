@@ -79,6 +79,82 @@ func TestGroupGraceWaitsForLastParticipant(t *testing.T) {
 	}
 }
 
+func TestShakeDuelKeepsForfeitContract(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		disconnectGuest bool
+		leaveExplicitly bool
+		wantReason      string
+		wantWinner      string
+	}{
+		{name: "first deadline cancels an empty duel", disconnectGuest: true, wantReason: "both_disconnected"},
+		{name: "timeout awards the connected player", wantReason: "reconnect_timeout", wantWinner: "guest"},
+		{name: "leaving awards the disconnected opponent", disconnectGuest: true, leaveExplicitly: true, wantReason: "player_left", wantWinner: "guest"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			registry, err := NewRegistry(tryasi.NewV2())
+			if err != nil {
+				t.Fatal(err)
+			}
+			now := time.Now()
+			room := domain.Room{
+				ID: "duel", Game: tryasi.ID, RulesVersion: tryasi.AlternatingVersion, Capacity: 2,
+				PlayerIDs: []string{"host", "guest"}, ExpiresAt: now.Add(5 * time.Minute),
+			}
+			live := NewBattleRooms(fixedRoom{room}, registry)
+			t.Cleanup(func() { _ = live.Close() })
+			host, err := live.Attach(room, "host")
+			if err != nil {
+				t.Fatal(err)
+			}
+			guest, err := live.Attach(room, "guest")
+			if err != nil {
+				t.Fatal(err)
+			}
+			live.mu.Lock()
+			l := live.lobbies[room.ID]
+			started := now.Add(-time.Second)
+			l.startsAt = &started
+			live.mu.Unlock()
+			if tc.disconnectGuest {
+				guest.Close()
+			}
+			if tc.leaveExplicitly {
+				err := host.Handle(domain.Action{Type: "battle.leave", ID: uuid.NewString(), Sequence: 1})
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				host.Close()
+				live.mu.Lock()
+				l.absent["host"] = now
+				live.expireGrace(room.ID, l, now)
+				live.mu.Unlock()
+			}
+			_, state, err := live.Snapshot(t.Context(), "guest", room.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			final, finished := state.Result.(domain.BattleResult)
+			if !finished || final.FinishReason != tc.wantReason || final.RulesVersion != tryasi.AlternatingVersion || len(final.Players) != 2 {
+				t.Fatalf("unexpected duel result: %+v", state)
+			}
+			if tc.wantWinner == "" {
+				if final.WinnerID != nil || final.Outcome.Outcome != "canceled" || !final.FinishedAt.Equal(now) {
+					t.Fatalf("expected cancellation at the first deadline: %+v", final)
+				}
+			} else if final.WinnerID == nil || *final.WinnerID != tc.wantWinner || final.Outcome.Outcome != "win" {
+				t.Fatalf("unexpected winner: %+v", final)
+			}
+			for _, player := range state.Players {
+				if player.Eliminated {
+					t.Fatalf("duel reports the departure through its final result: %+v", state.Players)
+				}
+			}
+		})
+	}
+}
+
 func TestBattleCommandsResumeAndForfeit(t *testing.T) {
 	registry, err := NewRegistry(tryasi.New(), reaction.New())
 	if err != nil {

@@ -13,10 +13,17 @@ const (
 
 type PlayerState struct {
 	UserID     string
+	Profile    PlayerProfile
 	Connected  bool
 	Ready      bool
 	Eliminated bool
 	Data       any
+}
+
+type PlayerProfile struct {
+	Name          string  `json:"name,omitempty"`
+	AvatarAssetID *string `json:"avatarAssetId,omitempty"`
+	AvatarURL     string  `json:"avatarUrl,omitempty"`
 }
 
 type RoomState struct {
@@ -62,7 +69,8 @@ type BattleResult struct {
 }
 
 type BattleScore struct {
-	UserID       string  `json:"userId"`
+	UserID string `json:"userId"`
+	PlayerProfile
 	Score        float64 `json:"score"`
 	RatingBefore int     `json:"ratingBefore"`
 	RatingAfter  int     `json:"ratingAfter"`

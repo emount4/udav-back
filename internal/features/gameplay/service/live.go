@@ -51,6 +51,7 @@ type connectionTicket struct {
 type lobby struct {
 	inbox                 commandInbox
 	players               []string
+	profiles              map[string]domain.PlayerProfile
 	capacity              int
 	peers                 map[string]*subscription
 	sequence              uint64
@@ -197,6 +198,9 @@ func (s *LiveRooms) Attach(room domain.Room, userID string) (domain.LiveSession,
 		active.game = game
 		active.update = game.Advance(0)
 	}
+	if active.result == nil && len(room.PlayerIDs) >= len(active.players) {
+		active.profiles = room.PlayerProfiles
+	}
 	capacity := 1
 	if active.modern {
 		now = s.drainCommands(active)
@@ -208,7 +212,7 @@ func (s *LiveRooms) Attach(room domain.Room, userID string) (domain.LiveSession,
 	}
 	peer := &subscription{live: s, lobby: active, roomID: room.ID, userID: userID, states: make(chan domain.RoomState, capacity), done: make(chan struct{})}
 	active.peers[userID] = peer
-	if !s.finishGroupAfterElimination(room.ID, active, now) {
+	if !s.finishAfterElimination(room.ID, active, now) {
 		active.broadcast(room.ID, now)
 	}
 	return peer, nil
@@ -383,7 +387,9 @@ func (l *lobby) snapshot(roomID string, now time.Time) domain.RoomState {
 	for _, id := range l.players {
 		peer := l.peers[id]
 		state.Players = append(state.Players, domain.PlayerState{
-			UserID: id, Connected: peer != nil, Ready: peer != nil && peer.ready, Eliminated: l.eliminated(id), Data: l.update.Players[id],
+			UserID: id, Profile: l.profiles[id], Connected: peer != nil, Ready: peer != nil && peer.ready, Data: l.update.Players[id],
+			// Дуэль сообщает о выходе игрока через финальный результат.
+			Eliminated: l.capacity > domain.DefaultRoomCapacity && l.eliminated(id),
 		})
 	}
 	if l.modern {

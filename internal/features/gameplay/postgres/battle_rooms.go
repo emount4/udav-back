@@ -110,20 +110,24 @@ func (s *BattleStore) JoinRoom(ctx context.Context, userID, code string) (domain
 
 func (s *BattleStore) FindRoom(ctx context.Context, userID, id string) (domain.Room, error) {
 	const find = `
-		SELECT ` + battleRoomColumns + `, ` + battleRoster + `, result.payload
+		SELECT ` + battleRoomColumns + `, ` + battleRoster + `, result.payload, ` + battleProfiles + `
 		FROM battle_rooms r LEFT JOIN battle_results result ON result.battle_id = r.id
 		WHERE r.id = $2::uuid AND r.runtime_id IS NOT NULL
 		  AND EXISTS (SELECT 1 FROM battle_participants p WHERE p.battle_id = r.id AND p.user_id = $1::uuid)
 		  AND (result.battle_id IS NOT NULL OR (
 			r.runtime_id = $3::uuid AND r.expires_at > clock_timestamp() AND r.status IN ('waiting', 'active')
 		  ))`
-	var result []byte
-	room, err := scanBattleRoom(s.query.QueryRow(ctx, find, userID, id, s.runtimeID), &result)
+	var result, profiles []byte
+	room, err := scanBattleRoom(s.query.QueryRow(ctx, find, userID, id, s.runtimeID), &result, &profiles)
 	if errors.Is(err, sql.ErrNoRows) {
 		return domain.Room{}, domain.ErrRoomNotFound
 	}
 	if err != nil {
 		return domain.Room{}, fmt.Errorf("select battle room: %w", err)
+	}
+	room.PlayerProfiles, err = decodePlayerProfiles(profiles)
+	if err != nil {
+		return domain.Room{}, err
 	}
 	if len(result) != 0 {
 		room.Result = new(domain.BattleResult)

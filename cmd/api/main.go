@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"os"
+	"strings"
 
 	"github.com/emount4/udav-back/internal/app/env"
 	"github.com/emount4/udav-back/internal/app/http/health"
@@ -11,9 +12,13 @@ import (
 	"github.com/emount4/udav-back/internal/app/lifecycle"
 	"github.com/emount4/udav-back/internal/core/db"
 	corelife "github.com/emount4/udav-back/internal/core/lifecycle"
+	authdomain "github.com/emount4/udav-back/internal/features/auth/domain"
 	authhttp "github.com/emount4/udav-back/internal/features/auth/httpapi"
 	authrepo "github.com/emount4/udav-back/internal/features/auth/postgres"
 	authservice "github.com/emount4/udav-back/internal/features/auth/service"
+	avatarhttp "github.com/emount4/udav-back/internal/features/avatars/httpapi"
+	avatarrepo "github.com/emount4/udav-back/internal/features/avatars/postgres"
+	avatarservice "github.com/emount4/udav-back/internal/features/avatars/service"
 	"github.com/emount4/udav-back/internal/features/gameplay/games/memory"
 	"github.com/emount4/udav-back/internal/features/gameplay/games/reaction"
 	"github.com/emount4/udav-back/internal/features/gameplay/games/tryasi"
@@ -23,6 +28,7 @@ import (
 	realtimeservice "github.com/emount4/udav-back/internal/features/realtime/service"
 	"github.com/emount4/udav-back/internal/platform/logging"
 	"github.com/emount4/udav-back/internal/platform/postgres"
+	"github.com/emount4/udav-back/internal/platform/s3"
 	"github.com/emount4/udav-back/internal/platform/websocket"
 	"github.com/google/uuid"
 )
@@ -50,16 +56,33 @@ func main() {
 		if database == nil {
 			panic("DATABASE_URL is required for guest authentication")
 		}
-		guests := authservice.NewGuests(authrepo.NewGuests(database, database), authConfig)
+		var avatars *avatarservice.Service
+		var avatarCatalog authdomain.AvatarCatalog
+		if strings.TrimSpace(settings.Get("S3_ENDPOINT")) != "" {
+			storage, err := s3.Open(s3.MustLoadConfig(settings.Get))
+			if err != nil {
+				panic(err)
+			}
+			avatars = avatarservice.Open(avatarrepo.NewUploads(database, database), storage.Uploads(), storage.Assets(), storage, logger)
+			avatarCatalog = avatars
+			resources = append(resources, avatars)
+		}
+		guests := authservice.NewGuests(authrepo.NewGuests(database, database), authConfig, avatarCatalog)
 		api := routes.Group("/v1")
 		guestRoutes := api.Group("/auth")
 		authhttp.RegisterRoutes(guestRoutes, authhttp.NewGuestHandler(guests, logger))
 		authhttp.RegisterSessionRoutes(api, guestRoutes, authhttp.NewSessionHandler(guests, logger, httpConfig.AllowedOrigins), guests)
+		if avatars != nil {
+			avatarhttp.RegisterRoutes(api, avatarhttp.New(avatars, logger), guests)
+		}
 		legacyGame := tryasi.New()
 		rooms := gameservice.NewRooms(gamerepo.NewRoomStore(database), legacyGame.Definition())
 		gameRoutes := routes.Group("/v1/demo")
 		gamehttp.RegisterRoutes(gameRoutes, gamehttp.NewRoomHandler(rooms, logger), guests)
-		games, err := gameservice.NewRegistry(legacyGame, tryasi.NewV2(), tryasi.NewV3(), reaction.New(), memory.New())
+		games, err := gameservice.NewRegistry(
+			legacyGame, tryasi.NewV2(), tryasi.NewV3(),
+			reaction.New(), reaction.NewGroup(), memory.New(), memory.NewGroup(),
+		)
 		if err != nil {
 			panic(err)
 		}
@@ -69,6 +92,7 @@ func main() {
 		runtimeID := uuid.NewString()
 		codes := gameservice.NewBattleCodes(gamerepo.NewBattleStore(database, runtimeID), games)
 		matches := gamerepo.NewMatches(database, database, runtimeID)
+		gamehttp.RegisterHistoryRoutes(api, gamehttp.NewHistoryHandler(gameservice.NewHistory(matches), logger), guests)
 		battles, err := gameservice.OpenBattleRooms(context.Background(), codes, games, matches, logger)
 		if err != nil {
 			panic(err)

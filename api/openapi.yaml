@@ -94,6 +94,176 @@ paths:
               schema: {$ref: '#/components/schemas/Profile'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '500': {$ref: '#/components/responses/InternalError'}
+    patch:
+      operationId: updateProfile
+      description: >
+        Обновляет только переданные поля профиля текущего пользователя и увеличивает version.
+        Значение null очищает avatarAssetId или statusId. После PROFILE_VERSION_CONFLICT
+        перечитайте GET /v1/me и согласуйте изменения с актуальным профилем.
+      security:
+        - bearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [version]
+              minProperties: 2
+              additionalProperties: false
+              properties:
+                version: {type: integer, minimum: 1}
+                name: {type: string, description: От 1 до 24 символов после обрезки пробелов по краям.}
+                bio: {type: string, maxLength: 100}
+                avatarAssetId: {type: [string, 'null'], format: uuid, description: UUID базового аватара или своего подтверждённого изображения.}
+                statusId: {type: [string, 'null'], enum: [real-udav, shake, fast, memory, calm, rematch, null]}
+            example: {version: 1, name: Данила, bio: '', statusId: calm}
+      responses:
+        '200':
+          description: Обновлённый профиль с новой версией
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Profile'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '409':
+          description: PROFILE_VERSION_CONFLICT
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /v1/users/{id}:
+    get:
+      operationId: getPublicProfile
+      description: Публичная карточка пользователя для авторизованного клиента.
+      security:
+        - bearer: []
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: Публичный профиль и статистика
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PublicProfile'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404':
+          description: PROFILE_NOT_FOUND
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /v1/me/battles:
+    get:
+      operationId: listMyBattles
+      description: История сохранённых матчей текущего игрока, включая отменённые. Новые записи идут первыми. При совпадении времени порядок задаёт ID матча.
+      security:
+        - bearer: []
+      parameters:
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
+        - {name: cursor, in: query, schema: {type: string}, description: Значение nextCursor из предыдущей страницы.}
+      responses:
+        '200':
+          description: Страница истории
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/BattleHistoryPage'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /v1/me/avatar-uploads:
+    post:
+      operationId: createAvatarUpload
+      description: Возвращает подписанную POST-форму для временного S3-бакета. Отправьте все поля формы, затем файл. Срок формы 10 минут.
+      security:
+        - bearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [contentType, sizeBytes]
+              additionalProperties: false
+              properties:
+                contentType: {type: string, enum: [image/jpeg, image/png, image/webp]}
+                sizeBytes: {type: integer, minimum: 1, maximum: 5242880}
+      responses:
+        '201':
+          description: Форма прямой загрузки
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [uploadId, expiresAt, url, fields]
+                properties:
+                  uploadId: {type: string, format: uuid}
+                  expiresAt: {$ref: '#/components/schemas/MillisUTC'}
+                  url: {type: string, format: uri}
+                  fields: {type: object, additionalProperties: {type: string}}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '429':
+          description: AVATAR_UPLOAD_LIMIT
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /v1/me/avatar-uploads/{id}/confirm:
+    post:
+      operationId: confirmAvatarUpload
+      description: Проверяет загруженное изображение и возвращает ассет владельца. Повтор успешного подтверждения возвращает тот же assetId.
+      security:
+        - bearer: []
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: Подтверждённое изображение. Чтобы выбрать его, передайте assetId в PATCH /v1/me.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [assetId, contentType, width, height]
+                properties:
+                  assetId: {type: string, format: uuid}
+                  contentType: {type: string, enum: [image/jpeg, image/png, image/webp]}
+                  width: {type: integer, minimum: 1, maximum: 2048}
+                  height: {type: integer, minimum: 1, maximum: 2048}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404':
+          description: AVATAR_UPLOAD_NOT_FOUND
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '409':
+          description: Файл ещё не загружен, изменился, проверяется параллельно или форма просрочена.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /v1/avatars/{id}:
+    get:
+      operationId: getPublishedAvatar
+      description: Возвращает подтверждённое фото, которое владелец выбрал в профиле.
+      security: []
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: Изображение в исходном формате
+          content:
+            image/jpeg: {schema: {type: string, format: binary}}
+            image/png: {schema: {type: string, format: binary}}
+            image/webp: {schema: {type: string, format: binary}}
+        '404':
+          description: AVATAR_NOT_FOUND
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '500': {$ref: '#/components/responses/InternalError'}
   /v1/demo/rooms:
     post:
       operationId: createDemoRoom
@@ -159,9 +329,9 @@ paths:
       description: >
         Создаёт комнату на 10 минут. С Idempotency-Key сервер 24 часа воспроизводит
         исходный успешный ответ, включая прежний код, срок и rulesVersion.
-        По умолчанию комната рассчитана на двоих. shake использует версию 2
-        для двух игроков и версию 3 для трёх или четырёх. У reaction и memory
-        допустима только вместимость 2. Недопустимая вместимость даёт INVALID_ROOM_CAPACITY.
+        Каждая игра поддерживает 2–4 места, по умолчанию два. shake использует
+        rulesVersion 2 для дуэли и 3 для группы. reaction и memory используют
+        rulesVersion 1 для дуэли и 2 для группы. Недопустимая вместимость даёт INVALID_ROOM_CAPACITY.
       security:
         - bearer: []
       parameters:
@@ -172,7 +342,7 @@ paths:
           application/json:
             examples:
               duel: {value: {game: shake}}
-              group: {value: {game: shake, capacity: 4}}
+              group: {value: {game: reaction, capacity: 4}}
             schema:
               type: object
               required: [game]
@@ -180,12 +350,6 @@ paths:
               properties:
                 game: {$ref: '#/components/schemas/Game'}
                 capacity: {type: integer, minimum: 2, maximum: 4, default: 2}
-              if:
-                properties:
-                  game: {enum: [reaction, memory]}
-              then:
-                properties:
-                  capacity: {const: 2}
       responses:
         '201': {$ref: '#/components/responses/BattleCode'}
         '400': {$ref: '#/components/responses/InvalidRequest'}
@@ -464,15 +628,68 @@ components:
             accessExpiresAt: {$ref: '#/components/schemas/MillisUTC'}
             sessionExpiresAt: {$ref: '#/components/schemas/MillisUTC'}
     Profile:
+      allOf:
+        - {$ref: '#/components/schemas/PublicProfile'}
+        - type: object
+          required: [version]
+          properties:
+            version: {type: integer, minimum: 1}
+    PublicProfile:
       type: object
-      required: [id, name, bio, avatarAssetId, rating, version]
+      required: [id, name, bio, avatarAssetId, statusId, rating, stats]
       properties:
         id: {type: string, format: uuid}
         name: {type: string}
         bio: {type: string}
         avatarAssetId: {type: [string, 'null'], format: uuid}
+        avatarUrl: {type: string, description: Относительный URL выбранной фотографии. Встроенные аватары сопоставляются на клиенте по avatarAssetId.}
+        statusId: {type: [string, 'null']}
         rating: {type: integer, minimum: 0}
-        version: {type: integer, minimum: 1}
+        stats: {$ref: '#/components/schemas/ProfileStats'}
+    ProfileStats:
+      type: object
+      description: Итоги сохранённых завершённых матчей. Отменённые матчи исключены.
+      required: [wins, losses, draws, total]
+      properties:
+        wins: {type: integer, minimum: 0}
+        losses: {type: integer, minimum: 0}
+        draws: {type: integer, minimum: 0}
+        total: {type: integer, minimum: 0}
+    BattleHistoryPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/BattleHistoryEntry'}
+        nextCursor: {type: [string, 'null']}
+    BattleHistoryEntry:
+      type: object
+      required: [id, game, mode, outcome, finishedAt, score, ratingDelta, opponent, opponents]
+      properties:
+        id: {type: string, format: uuid}
+        game: {$ref: '#/components/schemas/Game'}
+        mode: {const: friendly}
+        outcome: {enum: [win, loss, draw, canceled]}
+        finishedAt: {$ref: '#/components/schemas/MillisUTC'}
+        score: {type: number, minimum: 0}
+        ratingDelta: {const: 0}
+        opponent:
+          description: Карточка соперника в матче с одним соперником, иначе null.
+          oneOf:
+            - {$ref: '#/components/schemas/BattleHistoryOpponent'}
+            - {type: 'null'}
+        opponents:
+          type: array
+          items: {$ref: '#/components/schemas/BattleHistoryOpponent'}
+    BattleHistoryOpponent:
+      type: object
+      required: [userId]
+      properties:
+        userId: {type: string, format: uuid}
+        name: {type: string}
+        avatarAssetId: {type: string, format: uuid}
+        avatarUrl: {type: string}
     DemoRoom:
       type: object
       required: [id, code, playerIds, expiresAt]
@@ -550,7 +767,11 @@ components:
         userId: {type: string, format: uuid}
         connected: {type: boolean}
         ready: {type: boolean}
+        name: {type: string}
+        avatarAssetId: {type: string, format: uuid}
+        avatarUrl: {type: string}
         eliminated: {type: boolean, description: Участник выбыл из активной групповой игры.}
+        roundEligible: {type: boolean, description: В reaction и memory v2 показывает право на попытку в текущем раунде. Фаза раунда определяет время ввода.}
         progress: {type: number, minimum: 0, maximum: 100}
         score: {type: integer, minimum: 0}
         entered: {type: integer, minimum: 0}
@@ -588,6 +809,9 @@ components:
                 required: [userId, score, ratingBefore, ratingAfter, ratingDelta]
                 properties:
                   userId: {type: string, format: uuid}
+                  name: {type: string, description: Имя на момент сохранения результата. У старых итогов поле может отсутствовать.}
+                  avatarAssetId: {type: string, format: uuid}
+                  avatarUrl: {type: string}
                   score: {type: number, minimum: 0}
                   ratingBefore: {type: integer, minimum: 0}
                   ratingAfter: {type: integer, minimum: 0}

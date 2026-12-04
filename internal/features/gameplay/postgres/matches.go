@@ -151,7 +151,9 @@ func (s *Matches) Finalize(ctx context.Context, id string, candidate domain.Batt
 }
 
 func readFinalPlayers(ctx context.Context, tx db.DBTX, id string, scores []domain.BattleScore) ([]domain.BattleScore, error) {
-	const query = `SELECT p.user_id::text,u.rating FROM battle_participants p JOIN users u ON u.id=p.user_id
+	const query = `SELECT p.user_id::text, u.rating, u.name, u.avatar_asset_id::text, a.id IS NOT NULL
+		FROM battle_participants p JOIN users u ON u.id=p.user_id
+		LEFT JOIN avatar_uploads a ON a.id = u.avatar_asset_id AND a.user_id = u.id AND a.confirmed_at IS NOT NULL
 		WHERE p.battle_id=$1::uuid ORDER BY p.seat`
 	rows, err := tx.Query(ctx, query, id)
 	if err != nil {
@@ -165,9 +167,11 @@ func readFinalPlayers(ctx context.Context, tx db.DBTX, id string, scores []domai
 	players := make([]domain.BattleScore, 0, 2)
 	for rows.Next() {
 		var player domain.BattleScore
-		if err := rows.Scan(&player.UserID, &player.RatingBefore); err != nil {
+		var profile storedPlayerProfile
+		if err := rows.Scan(&player.UserID, &player.RatingBefore, &profile.Name, &profile.AvatarAssetID, &profile.Uploaded); err != nil {
 			return nil, fmt.Errorf("scan battle participant: %w", err)
 		}
+		player.PlayerProfile = profile.publicProfile()
 		player.Score = byUser[player.UserID]
 		player.RatingAfter = player.RatingBefore
 		players = append(players, player)

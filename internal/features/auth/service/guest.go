@@ -22,13 +22,14 @@ const guestReplayTTL = 10 * time.Minute
 var errReplay = apperror.New(apperror.Conflict, "GUEST_REPLAY_UNAVAILABLE", "Гостевую регистрацию больше нельзя повторить")
 
 type Guests struct {
-	repo domain.GuestRepository
-	cfg  Config
-	now  func() time.Time
+	repo    domain.GuestRepository
+	avatars domain.AvatarCatalog
+	cfg     Config
+	now     func() time.Time
 }
 
-func NewGuests(repo domain.GuestRepository, cfg Config) *Guests {
-	return &Guests{repo: repo, cfg: cfg, now: time.Now}
+func NewGuests(repo domain.GuestRepository, cfg Config, avatars domain.AvatarCatalog) *Guests {
+	return &Guests{repo: repo, avatars: avatars, cfg: cfg, now: time.Now}
 }
 
 func (g *Guests) Register(ctx context.Context, key, client string) (domain.GuestSession, error) {

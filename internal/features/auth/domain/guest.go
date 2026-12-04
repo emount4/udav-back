@@ -27,6 +27,7 @@ type NewGuest struct {
 
 type GuestRepository interface {
 	SessionRepository
+	ProfileRepository
 	FindGuest(context.Context, []byte) (Registration, error)
 	CreateGuest(context.Context, NewGuest) (Registration, error)
 	SessionActive(context.Context, string, string) (bool, error)

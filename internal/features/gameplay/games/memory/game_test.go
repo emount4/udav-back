@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -8,12 +9,66 @@ import (
 	"github.com/emount4/udav-back/internal/features/gameplay/games/rounds"
 )
 
-func TestMemoryOnlyShowsVisibleDigitAndValidatesOrder(t *testing.T) {
-	match, err := rounds.New([]string{"host", "guest"})
+func TestGroupWrongDigitOnlyBlocksCurrentRound(t *testing.T) {
+	instance, err := NewGroup().New([]string{"a", "b", "c"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	g := &game{match: match, digit: func() int { return 2 }}
+	g := instance.(*game)
+	g.digit = func() int { return 2 }
+	press := func(player string, round, index, value int, at time.Duration) error {
+		return g.Handle(player, domain.Action{
+			Type:    "battle.memory.press",
+			Payload: fmt.Appendf(nil, `{"round":%d,"index":%d,"value":%d}`, round, index, value),
+		}, at)
+	}
+	const firstInput = firstFlash + 3*flashInterval
+	if err := press("a", 1, 0, 1, firstInput); err != nil {
+		t.Fatal(err)
+	}
+	if err := press("a", 1, 0, 2, firstInput); err == nil {
+		t.Fatal("blocked player was allowed to retry a digit")
+	}
+	if err := press("b", 1, 0, 2, firstInput); err != nil {
+		t.Fatal(err)
+	}
+	state := g.Advance(firstInput)
+	if !state.SnapshotNow || state.Round.Phase != "input" || state.Round.Flash != nil || len(state.Events) != 0 ||
+		state.Players["a"].(map[string]any)["roundEligible"] != false ||
+		state.Players["b"].(map[string]any)["entered"] != 1 || state.Players["c"].(map[string]any)["entered"] != 0 {
+		t.Fatalf("wrong digit must leave other players' input enabled and independent: %+v", state)
+	}
+	for index := range 3 {
+		if err := press("c", 1, index, 2, firstInput); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first := g.Advance(firstInput)
+	if len(first.Events) != 1 || first.Events[0].Payload["reason"] != "completed" || first.Result != nil {
+		t.Fatalf("unexpected first round: %+v", first)
+	}
+	const secondInput = firstInput + rounds.Break + firstFlash + 4*flashInterval
+	if err := press("a", 2, 0, 2, secondInput); err != nil {
+		t.Fatalf("blocked player could not play the next round: %v", err)
+	}
+	for index := range 4 {
+		if err := press("c", 2, index, 2, secondInput); err != nil {
+			t.Fatal(err)
+		}
+	}
+	final := g.Advance(secondInput)
+	result := final.Result.(domain.Outcome)
+	if result.WinnerID == nil || *result.WinnerID != "c" || final.Scores["c"] != 2 || len(final.Scores) != 3 {
+		t.Fatalf("unexpected final: %+v", final)
+	}
+}
+
+func TestMemoryOnlyShowsVisibleDigitAndValidatesOrder(t *testing.T) {
+	match, err := rounds.New([]string{"host", "guest"}, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := &game{Match: match, digit: func() int { return 2 }}
 	initial := g.Advance(0)
 	if initial.Round.Length != 3 || initial.Round.Flash != nil || len(initial.Events) != 0 {
 		t.Fatalf("unexpected initial memory state: %+v", initial.Round)
@@ -64,11 +119,11 @@ func TestMemoryOnlyShowsVisibleDigitAndValidatesOrder(t *testing.T) {
 }
 
 func TestMemoryLateTimerOmitsExpiredFlashesAndTimesOutThreeRounds(t *testing.T) {
-	match, err := rounds.New([]string{"host", "guest"})
+	match, err := rounds.New([]string{"host", "guest"}, 2)
 	if err != nil {
 		t.Fatal(err)
 	}
-	g := &game{match: match, digit: func() int { return 3 }}
+	g := &game{Match: match, digit: func() int { return 3 }}
 	first := g.Advance(firstFlash + flashDuration)
 	if first.Round.Flash != nil || len(first.Events) != 0 {
 		t.Fatalf("expired flash was replayed: %+v", first)

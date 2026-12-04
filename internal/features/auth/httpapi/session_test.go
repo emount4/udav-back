@@ -16,6 +16,8 @@ import (
 
 type sessionStub struct {
 	client, token, key string
+	profileUser        string
+	profilePatch       domain.ProfilePatch
 }
 
 func (s *sessionStub) Refresh(_ context.Context, client, token, key string) (domain.GuestSession, error) {
@@ -32,6 +34,48 @@ func (s *sessionStub) Logout(_ context.Context, client, token string) error {
 func (*sessionStub) VerifyAccess(context.Context, string) (string, error) { return "user-id", nil }
 func (*sessionStub) Profile(_ context.Context, userID string) (domain.Profile, error) {
 	return domain.Profile{ID: userID, Name: "Удав", Version: 1}, nil
+}
+func (*sessionStub) PublicProfile(_ context.Context, userID string) (domain.PublicProfile, error) {
+	return domain.PublicProfile{ID: userID, Name: "Удав"}, nil
+}
+func (s *sessionStub) UpdateProfile(_ context.Context, userID string, patch domain.ProfilePatch) (domain.Profile, error) {
+	s.profileUser, s.profilePatch = userID, patch
+	return domain.Profile{ID: userID, Name: "Удав", Version: patch.Version + 1}, nil
+}
+
+func TestProfilePatchUsesBearerAndDistinguishesNull(t *testing.T) {
+	stub := &sessionStub{}
+	log := testsupport.Logger{}
+	r := router.New(log)
+	api := r.Group("/v1")
+	RegisterSessionRoutes(api, api.Group("/auth"), NewSessionHandler(stub, log, nil), stub)
+	patch := func(body string, bearer bool) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPatch, "/v1/me", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		if bearer {
+			req.Header.Set("Authorization", "Bearer access")
+		}
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		return w
+	}
+	const body = `{"version":3,"name":"Удав","avatarAssetId":null}`
+	if got := patch(body, false); got.Code != http.StatusUnauthorized || stub.profileUser != "" {
+		t.Fatalf("unauthenticated update: %d %s", got.Code, got.Body)
+	}
+	if got := patch(`{"version":3,"id":"other-user","name":"Удав"}`, true); got.Code != http.StatusBadRequest || stub.profileUser != "" {
+		t.Fatalf("accepted ID in the patch body: %d %s", got.Code, got.Body)
+	}
+	got := patch(body, true)
+	var profile domain.Profile
+	if err := json.Unmarshal(got.Body.Bytes(), &profile); err != nil || got.Code != http.StatusOK || profile.Version != 4 || profile.ID != "user-id" {
+		t.Fatalf("profile patch response: %d %s", got.Code, got.Body)
+	}
+	p := stub.profilePatch
+	if stub.profileUser != "user-id" || p.Version != 3 || !p.Name.Set || p.Name.Value == nil || *p.Name.Value != "Удав" ||
+		!p.AvatarAssetID.Set || p.AvatarAssetID.Value != nil || p.Bio.Set || p.StatusID.Set {
+		t.Fatalf("incorrect profile patch: %+v", p)
+	}
 }
 
 func TestSessionRoutesProtectCookieAndKeepAndroidJSON(t *testing.T) {

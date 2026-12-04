@@ -89,6 +89,9 @@ func (s *LiveRooms) Snapshot(ctx context.Context, userID, id string) (domain.Roo
 			l.loadResult(room)
 		}
 	} else {
+		if len(room.PlayerIDs) >= len(l.players) {
+			l.profiles = room.PlayerProfiles
+		}
 		now = s.drainCommands(l)
 		s.expireGrace(id, l, now)
 		s.refreshRound(id, l, now)
@@ -96,7 +99,7 @@ func (s *LiveRooms) Snapshot(ctx context.Context, userID, id string) (domain.Roo
 	state := l.snapshot(id, now)
 	for _, player := range room.PlayerIDs {
 		if !slices.ContainsFunc(state.Players, func(p domain.PlayerState) bool { return p.UserID == player }) {
-			state.Players = append(state.Players, domain.PlayerState{UserID: player})
+			state.Players = append(state.Players, domain.PlayerState{UserID: player, Profile: room.PlayerProfiles[player]})
 		}
 	}
 	state.LastAcceptedClientSeq = l.lastAccepted(userID)

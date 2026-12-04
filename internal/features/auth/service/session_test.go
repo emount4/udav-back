@@ -98,7 +98,7 @@ func newTestSession(client string) (*Guests, *memorySessions, string) {
 		tokens:    make(map[string]bool),
 		rotations: make(map[string]rotationAttempt),
 	}
-	guests := NewGuests(repo, Config{key: "test-key-long-enough-for-auth-tests", accessTTL: 15 * time.Minute, sessionTTL: time.Hour})
+	guests := NewGuests(repo, Config{key: "test-key-long-enough-for-auth-tests", accessTTL: 15 * time.Minute, sessionTTL: time.Hour}, nil)
 	guests.now = func() time.Time { return now }
 	token, hash := guests.refresh(repo.registration.SessionID, client)
 	repo.tokens[string(hash[:])] = false

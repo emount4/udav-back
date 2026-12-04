@@ -128,17 +128,29 @@ func (s *LiveRooms) tick(id string, l *lobby, now time.Time) {
 		}
 	}
 	previous := l.update.Round
-	l.update = l.game.Advance(now.Sub(*l.startsAt))
-	l.publishGameEvents(id, now)
-	if l.update.Result != nil {
-		s.finish(id, l, now, "completed")
+	if s.advanceGame(id, l, now) {
 		return
 	}
 	roundChange := l.update.Round != nil && (previous == nil || *l.update.Round != *previous)
-	if roundChange || l.update.NextUpdate == 0 || now.Sub(l.lastSent) >= snapshotEvery || l.lastSent.IsZero() {
+	critical := roundChange || l.update.SnapshotNow
+	if critical || l.update.NextUpdate == 0 || now.Sub(l.lastSent) >= snapshotEvery || l.lastSent.IsZero() {
 		l.lastSent = now
-		l.publish(id, now, roundChange)
+		l.publish(id, now, critical)
 	}
+	s.scheduleNextUpdate(id, l, now)
+}
+
+func (s *LiveRooms) advanceGame(id string, l *lobby, now time.Time) bool {
+	l.update = l.game.Advance(now.Sub(*l.startsAt))
+	l.publishGameEvents(id, now)
+	if l.update.Result == nil {
+		return false
+	}
+	s.finish(id, l, now, "completed")
+	return true
+}
+
+func (s *LiveRooms) scheduleNextUpdate(id string, l *lobby, now time.Time) {
 	// Нулевая задержка позволяет модулю ждать следующего действия без активного таймера.
 	if l.update.NextUpdate > 0 {
 		delay := l.update.NextUpdate

@@ -51,9 +51,10 @@ func (m *Module) New(players []string) (domain.Game, error) {
 			return nil, fmt.Errorf("create tryasi game: invalid player at seat %d", i+1)
 		}
 	}
-	g := &game{ids: slices.Clone(players), players: make([]matchPlayer, len(players)), alternating: m.version != LegacyVersion}
-	if m.version == GroupVersion {
-		return &groupGame{game: g}, nil
+	modern := m.version != LegacyVersion
+	g := &game{ids: slices.Clone(players), players: make([]matchPlayer, len(players)), alternating: modern}
+	if modern {
+		return &eliminationGame{game: g}, nil
 	}
 	return g, nil
 }

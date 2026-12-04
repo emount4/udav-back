@@ -16,14 +16,15 @@ var (
 const DefaultRoomCapacity = 2
 
 type Room struct {
-	ID           string
-	Code         string
-	PlayerIDs    []string
-	Capacity     int
-	ExpiresAt    time.Time
-	Game         string
-	RulesVersion int
-	Result       *BattleResult
+	ID             string
+	Code           string
+	PlayerIDs      []string
+	PlayerProfiles map[string]PlayerProfile
+	Capacity       int
+	ExpiresAt      time.Time
+	Game           string
+	RulesVersion   int
+	Result         *BattleResult
 }
 
 type RoomSpec struct {

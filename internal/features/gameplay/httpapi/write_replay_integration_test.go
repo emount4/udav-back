@@ -152,9 +152,23 @@ func TestBattleWriteReplay(t *testing.T) {
 	if !bytes.Contains(changedCapacity.body, []byte(`"code":"IDEMPOTENCY_CONFLICT"`)) {
 		t.Fatal("capacity change with the same key must be rejected")
 	}
+	for _, game := range []string{"reaction", "memory"} {
+		duel := call(create, fmt.Sprintf(`{"game":%q}`, game), host, "")
+		requireStatus(duel, http.StatusCreated)
+		if got := decodeBattle(duel); got.Capacity != 2 || got.RulesVersion != 1 {
+			t.Fatalf("%s must keep its duel contract: %+v", game, got)
+		}
+		for _, capacity := range []int{3, 4} {
+			group := call(create, fmt.Sprintf(`{"game":%q,"capacity":%d}`, game, capacity), host, "")
+			requireStatus(group, http.StatusCreated)
+			if got := decodeBattle(group); got.Capacity != capacity || got.RulesVersion != 2 {
+				t.Fatalf("%s must use group rules for %d seats: %+v", game, capacity, got)
+			}
+		}
+	}
 	for _, invalid := range []string{
 		`{"game":"shake","capacity":null}`, `{"game":"shake","capacity":5}`,
-		`{"game":"reaction","capacity":3}`, `{"game":"memory","capacity":4}`,
+		`{"game":"reaction","capacity":5}`, `{"game":"memory","capacity":1}`,
 	} {
 		response := call(create, invalid, host, "")
 		requireStatus(response, http.StatusBadRequest)

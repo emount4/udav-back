@@ -93,6 +93,13 @@ func (s *store) Stat(ctx context.Context, key string) (objectstorage.Metadata, e
 	return objectMetadata(info), nil
 }
 
+func (s *store) Delete(ctx context.Context, key string) error {
+	if err := s.client.RemoveObject(ctx, s.bucket, key, minio.RemoveObjectOptions{}); err != nil {
+		return fmt.Errorf("delete S3 object %q: %w", key, err)
+	}
+	return nil
+}
+
 func objectMetadata(info minio.ObjectInfo) objectstorage.Metadata {
 	return objectstorage.Metadata{
 		ContentType: info.ContentType,

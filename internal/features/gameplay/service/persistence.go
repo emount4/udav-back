@@ -90,6 +90,10 @@ func (l *lobby) loadResult(room domain.Room) {
 	l.update.Result = room.Result.Outcome
 	l.players = room.PlayerIDs
 	l.capacity = room.Capacity
+	l.profiles = make(map[string]domain.PlayerProfile, len(l.players))
+	for _, player := range room.Result.Players {
+		l.profiles[player.UserID] = player.PlayerProfile
+	}
 }
 
 func (s *LiveRooms) wakeOutbox() {

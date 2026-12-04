@@ -24,13 +24,15 @@ type Action struct {
 // Update содержит новый снимок. Игровые поля и итог принадлежат модулю.
 // Players содержит JSON-объекты дополнительных полей. После публикации снимок не изменяется.
 // Result равен nil до завершения, NextUpdate равен нулю при ожидании следующего действия.
+// SnapshotNow запрашивает немедленный снимок при изменении состояния без смены фазы.
 type Update struct {
-	Players    map[string]any
-	Result     any
-	NextUpdate time.Duration
-	Round      *RoundState
-	Events     []GameEvent
-	Scores     map[string]float64
+	Players     map[string]any
+	Result      any
+	NextUpdate  time.Duration
+	Round       *RoundState
+	Events      []GameEvent
+	Scores      map[string]float64
+	SnapshotNow bool
 }
 
 type RoundState struct {

@@ -195,7 +195,7 @@ func TestGroupDrawForLeadersInOneTick(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	group := module.(*groupGame)
+	group := module.(*eliminationGame)
 	group.players[2].progress, group.players[3].progress = 98, 99
 	sendStrokes(t, group.game, "c", 1, 90*time.Millisecond, stroke{1, 90, 1})
 	sendStrokes(t, group.game, "d", 1, 99*time.Millisecond, stroke{1, 99, -1})
@@ -210,7 +210,7 @@ func TestGroupTimeoutIgnoresEliminatedLeader(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	group := module.(*groupGame)
+	group := module.(*eliminationGame)
 	start := matchDuration - alternatingTick
 	group.elapsed = start
 	group.players[0] = matchPlayer{progress: 99, lastHit: start}

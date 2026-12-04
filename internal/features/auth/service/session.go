@@ -100,17 +100,6 @@ func (g *Guests) Logout(ctx context.Context, client, token string) error {
 	return nil
 }
 
-func (g *Guests) Profile(ctx context.Context, userID string) (domain.Profile, error) {
-	profile, err := g.repo.FindProfile(ctx, userID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return domain.Profile{}, ErrInvalidAccess
-	}
-	if err != nil {
-		return domain.Profile{}, fmt.Errorf("read profile: %w", err)
-	}
-	return profile, nil
-}
-
 func (g *Guests) acceptsClient(state domain.RefreshSession, client string, hash []byte) bool {
 	if state.Client != "" {
 		return state.Client == client

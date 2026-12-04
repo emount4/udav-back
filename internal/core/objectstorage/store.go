@@ -22,4 +22,6 @@ type Store interface {
 	Get(ctx context.Context, key string) (io.ReadCloser, Metadata, error)
 	// Stat возвращает метаданные. Отсутствие объекта проверяется через errors.Is и ErrNotFound.
 	Stat(ctx context.Context, key string) (Metadata, error)
+	// Delete удаляет объект. Повторное удаление отсутствующего объекта успешно.
+	Delete(ctx context.Context, key string) error
 }

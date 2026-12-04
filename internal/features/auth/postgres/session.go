@@ -84,14 +84,3 @@ func rotateRefresh(ctx context.Context, tx db.DBTX, sessionID string, tokenHash,
 	}
 	return nil
 }
-
-func (g *Guests) FindProfile(ctx context.Context, userID string) (domain.Profile, error) {
-	const query = `SELECT id::text, name, bio, avatar_asset_id::text, rating, version FROM users WHERE id = $1::uuid`
-	var profile domain.Profile
-	if err := g.query.QueryRow(ctx, query, userID).Scan(
-		&profile.ID, &profile.Name, &profile.Bio, &profile.AvatarAssetID, &profile.Rating, &profile.Version,
-	); err != nil {
-		return domain.Profile{}, fmt.Errorf("find guest profile: %w", err)
-	}
-	return profile, nil
-}

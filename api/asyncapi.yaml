@@ -207,7 +207,7 @@ components:
     leave:
       name: battle.leave
       description: >
-        В активной группе shake v3 выбывает отправитель. Остальные продолжают,
+        В активной групповой игре выбывает отправитель. Остальные продолжают,
         а финал содержит исходный состав. До начала игры выход отменяет комнату.
       payload:
         allOf:
@@ -261,7 +261,7 @@ components:
               payload: {$ref: '#/components/schemas/MemoryPress'}
     state:
       name: battle.state
-      description: Снимок содержит вместимость и состав. У выбывших в группе есть eliminated.
+      description: Снимок содержит вместимость и состав. У выбывших в группе есть eliminated, а reaction и memory v2 также передают roundEligible.
       payload:
         allOf:
           - {$ref: '#/components/schemas/ServerEnvelope'}
@@ -469,7 +469,7 @@ components:
       properties:
         round: {type: integer, minimum: 1}
         winnerId: {type: [string, 'null'], format: uuid}
-        reason: {enum: [tap, false_start, timeout, completed, wrong_digit]}
+        reason: {enum: [tap, false_start, timeout, completed, wrong_digit, no_eligible_players]}
         scores:
           type: object
           description: Ключи являются ID участников.

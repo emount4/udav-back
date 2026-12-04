@@ -214,6 +214,15 @@ func (p playerState) MarshalJSON() ([]byte, error) {
 	if p.player.Eliminated {
 		fields["eliminated"] = json.RawMessage("true")
 	}
+	if p.player.Profile.Name != "" {
+		profile, err := json.Marshal(p.player.Profile)
+		if err != nil {
+			return nil, fmt.Errorf("encode player profile: %w", err)
+		}
+		if err := json.Unmarshal(profile, &fields); err != nil {
+			return nil, fmt.Errorf("merge player profile: %w", err)
+		}
+	}
 	body, err := json.Marshal(fields)
 	if err != nil {
 		return nil, fmt.Errorf("encode player state: %w", err)

@@ -44,24 +44,19 @@ func (s *LiveRooms) expireGrace(id string, l *lobby, now time.Time) {
 	if expires.IsZero() {
 		return
 	}
-	if _, group := l.game.(domain.EliminationGame); group {
-		for !expires.IsZero() && l.update.Result == nil {
-			delete(l.absent, absent)
-			s.forfeit(id, l, absent, expires, "reconnect_timeout")
-			absent, expires = l.expiredPlayer(now)
+	for !expires.IsZero() && l.update.Result == nil {
+		delete(l.absent, absent)
+		if len(l.peers) == 0 && !l.waitsForDisconnectedSurvivor() {
+			s.tick(id, l, expires)
+			if l.update.Result == nil {
+				s.finishForfeit(id, l, expires, "both_disconnected", "")
+			}
+			break
 		}
-		s.scheduleGrace(id, l)
-		return
-	}
-	if len(l.peers) > 0 {
 		s.forfeit(id, l, absent, expires, "reconnect_timeout")
-		return
+		absent, expires = l.expiredPlayer(now)
 	}
-	s.tick(id, l, expires)
-	if l.update.Result == nil {
-		l.update = l.game.Cancel()
-		s.finish(id, l, expires, "both_disconnected")
-	}
+	s.scheduleGrace(id, l)
 }
 
 func (l *lobby) expiredPlayer(now time.Time) (string, time.Time) {
@@ -80,24 +75,24 @@ func (s *LiveRooms) forfeit(id string, l *lobby, loser string, now time.Time, re
 	if l.update.Result != nil {
 		return
 	}
-	if group, ok := l.game.(domain.EliminationGame); ok {
-		group.Eliminate(loser)
+	if game, ok := l.game.(domain.EliminationGame); ok {
+		game.Eliminate(loser)
 		l.lastEliminationReason = reason
-		l.update = group.Advance(now.Sub(*l.startsAt))
-		if !s.finishGroupAfterElimination(id, l, now) {
-			l.broadcast(id, now)
+		// Выбывание может закончить раунд раньше его таймера, если остальные уже исчерпали попытки.
+		if s.advanceGame(id, l, now) || s.finishAfterElimination(id, l, now) {
+			return
 		}
+		l.broadcast(id, now)
+		s.scheduleNextUpdate(id, l, now)
 		return
 	}
-	outcome := domain.Outcome{Outcome: "canceled"}
+	var winner string
 	for _, user := range l.players {
 		if user != loser {
-			outcome = domain.Outcome{Outcome: "win", WinnerID: &user}
+			winner = user
 		}
 	}
-	l.update = l.game.Cancel()
-	l.update.Result = outcome
-	s.finish(id, l, now, reason)
+	s.finishForfeit(id, l, now, reason, winner)
 }
 
 func (l *lobby) eliminated(userID string) bool {
@@ -105,7 +100,12 @@ func (l *lobby) eliminated(userID string) bool {
 	return ok && game.Eliminated(userID)
 }
 
-func (s *LiveRooms) finishGroupAfterElimination(id string, l *lobby, now time.Time) bool {
+func (l *lobby) waitsForDisconnectedSurvivor() bool {
+	_, canEliminate := l.game.(domain.EliminationGame)
+	return canEliminate && len(l.players) > domain.DefaultRoomCapacity
+}
+
+func (s *LiveRooms) finishAfterElimination(id string, l *lobby, now time.Time) bool {
 	if l.lastEliminationReason == "" || l.update.Result != nil {
 		return false
 	}
@@ -119,14 +119,18 @@ func (s *LiveRooms) finishGroupAfterElimination(id string, l *lobby, now time.Ti
 		}
 		remaining = userID
 	}
-	// Последний игрок сохраняет право вернуться до своего дедлайна переподключения.
-	if remaining != "" && l.peers[remaining] == nil {
+	// В групповом матче последний игрок может вернуться до своего дедлайна.
+	if remaining != "" && l.peers[remaining] == nil && l.waitsForDisconnectedSurvivor() {
 		return false
 	}
-	l.update = l.game.Cancel()
-	if remaining != "" {
-		l.update.Result = domain.Outcome{Outcome: "win", WinnerID: &remaining}
-	}
-	s.finish(id, l, now, l.lastEliminationReason)
+	s.finishForfeit(id, l, now, l.lastEliminationReason, remaining)
 	return true
+}
+
+func (s *LiveRooms) finishForfeit(id string, l *lobby, now time.Time, reason, winner string) {
+	l.update = l.game.Cancel()
+	if winner != "" {
+		l.update.Result = domain.Outcome{Outcome: "win", WinnerID: &winner}
+	}
+	s.finish(id, l, now, reason)
 }

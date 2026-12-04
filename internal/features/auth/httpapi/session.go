@@ -28,6 +28,8 @@ type Sessions interface {
 	Refresh(ctx context.Context, client, refreshToken, key string) (domain.GuestSession, error)
 	Logout(ctx context.Context, client, refreshToken string) error
 	Profile(ctx context.Context, userID string) (domain.Profile, error)
+	PublicProfile(ctx context.Context, userID string) (domain.PublicProfile, error)
+	UpdateProfile(ctx context.Context, userID string, patch domain.ProfilePatch) (domain.Profile, error)
 }
 
 type SessionHandler struct {
@@ -44,6 +46,8 @@ func RegisterSessionRoutes(api, auth router.Registrar, h *SessionHandler, access
 	auth.Handle(http.MethodPost, "/refresh", http.HandlerFunc(h.refresh))
 	auth.Handle(http.MethodPost, "/logout", http.HandlerFunc(h.logout))
 	api.Handle(http.MethodGet, "/me", RequireAccess(access, h.log, h.profile))
+	api.Handle(http.MethodPatch, "/me", RequireAccess(access, h.log, h.updateProfile))
+	api.Handle(http.MethodGet, "/users/{id}", RequireAccess(access, h.log, h.publicProfile))
 }
 
 func (h *SessionHandler) refresh(w http.ResponseWriter, r *http.Request) {
@@ -87,16 +91,6 @@ func (h *SessionHandler) logout(w http.ResponseWriter, r *http.Request) {
 		http.SetCookie(w, sessionCookie("", time.Unix(1, 0).UTC(), -1))
 	}
 	w.WriteHeader(http.StatusNoContent)
-}
-
-func (h *SessionHandler) profile(w http.ResponseWriter, r *http.Request, userID string) {
-	profile, err := h.sessions.Profile(r.Context(), userID)
-	if err != nil {
-		response.WriteError(w, r, h.log, err)
-		return
-	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(profile)
 }
 
 type sessionRequest struct {
