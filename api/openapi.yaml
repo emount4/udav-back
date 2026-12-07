@@ -171,6 +171,67 @@ paths:
         '400': {$ref: '#/components/responses/InvalidRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '500': {$ref: '#/components/responses/InternalError'}
+  /v1/leaderboard:
+    get:
+      operationId: getLeaderboard
+      description: Общий рейтинг всех игр по убыванию. При равном рейтинге порядок задаёт ID пользователя.
+      security:
+        - bearer: []
+      parameters:
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
+        - {name: cursor, in: query, schema: {type: string}, description: Значение nextCursor из предыдущей страницы.}
+      responses:
+        '200':
+          description: Страница рейтинга и место текущего игрока
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/LeaderboardPage'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /v1/me/achievements:
+    get:
+      operationId: getMyAchievements
+      security:
+        - bearer: []
+      responses:
+        '200':
+          description: Коллекция, прогресс и версия витрины. Прогресс обновляется после сохранения матча.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, showcase]
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/Achievement'}}
+                  showcase: {$ref: '#/components/schemas/Showcase'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /v1/me/showcase:
+    put:
+      operationId: replaceMyShowcase
+      description: Сохраняет порядок до трёх открытых достижений. Пустой список очищает витрину.
+      security:
+        - bearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Showcase'}
+      responses:
+        '200':
+          description: Сохранённая витрина с новой версией
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Showcase'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '409':
+          description: SHOWCASE_VERSION_CONFLICT
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '500': {$ref: '#/components/responses/InternalError'}
   /v1/me/avatar-uploads:
     post:
       operationId: createAvatarUpload
@@ -327,7 +388,7 @@ paths:
     post:
       operationId: createBattleCode
       description: >
-        Создаёт комнату на 10 минут. С Idempotency-Key сервер 24 часа воспроизводит
+        Создаёт рейтинговую комнату на 10 минут. С Idempotency-Key сервер 24 часа воспроизводит
         исходный успешный ответ, включая прежний код, срок и rulesVersion.
         Каждая игра поддерживает 2–4 места, по умолчанию два. shake использует
         rulesVersion 2 для дуэли и 3 для группы. reaction и memory используют
@@ -636,7 +697,7 @@ components:
             version: {type: integer, minimum: 1}
     PublicProfile:
       type: object
-      required: [id, name, bio, avatarAssetId, statusId, rating, stats]
+      required: [id, name, bio, avatarAssetId, statusId, rating, stats, showcase]
       properties:
         id: {type: string, format: uuid}
         name: {type: string}
@@ -646,6 +707,48 @@ components:
         statusId: {type: [string, 'null']}
         rating: {type: integer, minimum: 0}
         stats: {$ref: '#/components/schemas/ProfileStats'}
+        showcase: {$ref: '#/components/schemas/ShowcaseIDs'}
+    ShowcaseIDs:
+      type: array
+      maxItems: 3
+      uniqueItems: true
+      items: {type: string, minLength: 1, maxLength: 64}
+    Showcase:
+      type: object
+      required: [achievementIds, version]
+      additionalProperties: false
+      properties:
+        achievementIds: {$ref: '#/components/schemas/ShowcaseIDs'}
+        version: {type: integer, minimum: 1}
+    Achievement:
+      type: object
+      required: [achievementId, name, description, art, state, current, target, unlockedAt]
+      properties:
+        achievementId: {type: string}
+        name: {type: string}
+        description: {type: string}
+        art: {type: string, description: Ключ встроенной иллюстрации клиента.}
+        state: {enum: [locked, unlocked, unavailable]}
+        current: {type: integer, minimum: 0}
+        target: {type: integer, minimum: 0}
+        unlockedAt: {type: [string, 'null'], format: date-time}
+    LeaderboardPage:
+      type: object
+      required: [items, self, nextCursor]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/LeaderboardEntry'}}
+        self: {$ref: '#/components/schemas/LeaderboardEntry'}
+        nextCursor: {type: [string, 'null']}
+    LeaderboardEntry:
+      type: object
+      required: [userId, name, rating, rank]
+      properties:
+        userId: {type: string, format: uuid}
+        name: {type: string}
+        avatarAssetId: {type: string, format: uuid}
+        avatarUrl: {type: string}
+        rating: {type: integer, minimum: 0}
+        rank: {type: integer, minimum: 1}
     ProfileStats:
       type: object
       description: Итоги сохранённых завершённых матчей. Отменённые матчи исключены.
@@ -669,11 +772,11 @@ components:
       properties:
         id: {type: string, format: uuid}
         game: {$ref: '#/components/schemas/Game'}
-        mode: {const: friendly}
+        mode: {$ref: '#/components/schemas/BattleMode'}
         outcome: {enum: [win, loss, draw, canceled]}
         finishedAt: {$ref: '#/components/schemas/MillisUTC'}
         score: {type: number, minimum: 0}
-        ratingDelta: {const: 0}
+        ratingDelta: {type: integer}
         opponent:
           description: Карточка соперника в матче с одним соперником, иначе null.
           oneOf:
@@ -713,6 +816,7 @@ components:
           properties:
             expiresAt: {$ref: '#/components/schemas/MillisUTC'}
     Game: {type: string, enum: [shake, reaction, memory]}
+    BattleMode: {type: string, enum: [ranked, friendly], description: Новые комнаты создаются как ranked. Friendly может прийти в сохранённых комнатах и итогах.}
     BattleCode:
       type: object
       required: [battleId, code, expiresAt, game, mode, rulesVersion, playerIds]
@@ -721,7 +825,7 @@ components:
         code: {type: string, pattern: '^[A-Z2-7]{6}$'}
         expiresAt: {$ref: '#/components/schemas/MillisUTC'}
         game: {$ref: '#/components/schemas/Game'}
-        mode: {const: friendly}
+        mode: {$ref: '#/components/schemas/BattleMode'}
         rulesVersion: {type: integer, minimum: 1}
         capacity:
           type: integer
@@ -746,7 +850,7 @@ components:
       required: [game, mode, rulesVersion, phase, players, lastAcceptedClientSeq]
       properties:
         game: {$ref: '#/components/schemas/Game'}
-        mode: {const: friendly}
+        mode: {$ref: '#/components/schemas/BattleMode'}
         rulesVersion: {type: integer, minimum: 1}
         capacity: {type: integer, minimum: 2, maximum: 4}
         phase: {enum: [waiting, countdown, active, finished]}
@@ -798,7 +902,7 @@ components:
           properties:
             resultId: {type: string, format: uuid}
             game: {$ref: '#/components/schemas/Game'}
-            mode: {const: friendly}
+            mode: {$ref: '#/components/schemas/BattleMode'}
             rulesVersion: {type: integer, minimum: 1}
             finishReason: {enum: [completed, player_left, room_expiring, reconnect_timeout, both_disconnected, server_restart]}
             finishedAt: {$ref: '#/components/schemas/MillisUTC'}
@@ -815,4 +919,4 @@ components:
                   score: {type: number, minimum: 0}
                   ratingBefore: {type: integer, minimum: 0}
                   ratingAfter: {type: integer, minimum: 0}
-                  ratingDelta: {const: 0}
+                  ratingDelta: {type: integer}

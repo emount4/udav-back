@@ -60,7 +60,7 @@ func (g *Guests) PublicProfile(ctx context.Context, rawID string) (domain.Public
 	profile = g.withAvatarURL(profile)
 	return domain.PublicProfile{
 		ID: profile.ID, Name: profile.Name, Bio: profile.Bio, AvatarAssetID: profile.AvatarAssetID,
-		AvatarURL: profile.AvatarURL, StatusID: profile.StatusID, Rating: profile.Rating, Stats: profile.Stats,
+		AvatarURL: profile.AvatarURL, StatusID: profile.StatusID, Rating: profile.Rating, Stats: profile.Stats, Showcase: profile.Showcase,
 	}, nil
 }
 

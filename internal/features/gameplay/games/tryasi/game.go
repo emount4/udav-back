@@ -68,15 +68,19 @@ type game struct {
 }
 
 type matchPlayer struct {
-	progress   float64
-	lastHit    time.Duration
-	lastSeq    uint64
-	lastN      uint64
-	elapsedMS  int64
-	direction  int
-	pending    int
-	bucket     []stroke
-	eliminated bool
+	progress        float64
+	lastHit         time.Duration
+	lastSeq         uint64
+	lastN           uint64
+	elapsedMS       int64
+	direction       int
+	pending         int
+	bucket          []stroke
+	eliminated      bool
+	peakProgress    float64
+	maxDeficit      float64
+	fullAt          time.Duration
+	acceptedStrokes int
 }
 
 type stroke struct {
@@ -186,7 +190,18 @@ func (g *game) applyTick(elapsed time.Duration) {
 			player.bucket = player.bucket[:0]
 		}
 		player.advance(g.elapsed, elapsed)
+		player.peakProgress = max(player.peakProgress, player.progress)
+		if player.progress >= 100 && player.fullAt == 0 {
+			player.fullAt = elapsed
+		}
 		highest = max(highest, player.progress)
+	}
+	// Сравниваем шкалы после обработки всех движений тика. Выбывшие больше не меняют метрики.
+	for i := range g.players {
+		player := &g.players[i]
+		if !player.eliminated {
+			player.maxDeficit = max(player.maxDeficit, highest-player.progress)
+		}
 	}
 	g.elapsed = elapsed
 	if remaining < 2 || (highest < 100 && elapsed < matchDuration) {
@@ -223,8 +238,17 @@ func (g *game) snapshot() domain.Update {
 	if g.result != nil {
 		update.Result = *g.result
 		update.Scores = make(map[string]float64, len(g.ids))
+		update.Shake = make(map[string]domain.ShakeMetrics, len(g.ids))
 		for i, id := range g.ids {
-			update.Scores[id] = g.players[i].progress
+			player := g.players[i]
+			update.Scores[id] = player.progress
+			metrics := domain.ShakeMetrics{ElapsedMS: g.elapsed.Milliseconds(), PeakProgress: player.peakProgress,
+				MaxDeficit: player.maxDeficit, AcceptedStrokes: player.acceptedStrokes}
+			if player.fullAt > 0 {
+				fullAt := player.fullAt.Milliseconds()
+				metrics.FullAtMS = &fullAt
+			}
+			update.Shake[id] = metrics
 		}
 	} else {
 		update.NextUpdate = min(matchTick, matchDuration-g.elapsed)
@@ -241,6 +265,7 @@ func (p *matchPlayer) accept(stroke stroke, alternating bool) {
 	}
 	p.lastN, p.elapsedMS, p.direction = stroke.N, stroke.ElapsedMS, stroke.Direction
 	p.pending++
+	p.acceptedStrokes++
 }
 
 func (p *matchPlayer) advance(previous, now time.Duration) {

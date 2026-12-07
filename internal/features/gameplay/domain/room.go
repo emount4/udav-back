@@ -15,6 +15,11 @@ var (
 
 const DefaultRoomCapacity = 2
 
+const (
+	ModeFriendly = "friendly"
+	ModeRanked   = "ranked"
+)
+
 type Room struct {
 	ID             string
 	Code           string
@@ -23,12 +28,14 @@ type Room struct {
 	Capacity       int
 	ExpiresAt      time.Time
 	Game           string
+	Mode           string
 	RulesVersion   int
 	Result         *BattleResult
 }
 
 type RoomSpec struct {
 	Game         string
+	Mode         string
 	RulesVersion int
 	Capacity     int
 	TTL          time.Duration

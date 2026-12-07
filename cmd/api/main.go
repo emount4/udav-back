@@ -12,6 +12,9 @@ import (
 	"github.com/emount4/udav-back/internal/app/lifecycle"
 	"github.com/emount4/udav-back/internal/core/db"
 	corelife "github.com/emount4/udav-back/internal/core/lifecycle"
+	achievementhttp "github.com/emount4/udav-back/internal/features/achievements/httpapi"
+	achievementrepo "github.com/emount4/udav-back/internal/features/achievements/postgres"
+	achievementservice "github.com/emount4/udav-back/internal/features/achievements/service"
 	authdomain "github.com/emount4/udav-back/internal/features/auth/domain"
 	authhttp "github.com/emount4/udav-back/internal/features/auth/httpapi"
 	authrepo "github.com/emount4/udav-back/internal/features/auth/postgres"
@@ -72,6 +75,12 @@ func main() {
 		guestRoutes := api.Group("/auth")
 		authhttp.RegisterRoutes(guestRoutes, authhttp.NewGuestHandler(guests, logger))
 		authhttp.RegisterSessionRoutes(api, guestRoutes, authhttp.NewSessionHandler(guests, logger, httpConfig.AllowedOrigins), guests)
+		achievements, err := achievementservice.Open(achievementrepo.NewStore(database, database), logger)
+		if err != nil {
+			panic(err)
+		}
+		achievementhttp.RegisterRoutes(api, achievementhttp.New(achievements, logger), guests)
+		resources = append(resources, achievements)
 		if avatars != nil {
 			avatarhttp.RegisterRoutes(api, avatarhttp.New(avatars, logger), guests)
 		}
@@ -93,6 +102,7 @@ func main() {
 		codes := gameservice.NewBattleCodes(gamerepo.NewBattleStore(database, runtimeID), games)
 		matches := gamerepo.NewMatches(database, database, runtimeID)
 		gamehttp.RegisterHistoryRoutes(api, gamehttp.NewHistoryHandler(gameservice.NewHistory(matches), logger), guests)
+		gamehttp.RegisterLeaderboardRoutes(api, gamehttp.NewLeaderboardHandler(gameservice.NewLeaderboard(matches), logger), guests)
 		battles, err := gameservice.OpenBattleRooms(context.Background(), codes, games, matches, logger)
 		if err != nil {
 			panic(err)

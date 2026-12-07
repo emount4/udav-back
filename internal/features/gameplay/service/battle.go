@@ -32,7 +32,7 @@ type actionReceipt struct {
 }
 
 func newLobby(room domain.Room, definition domain.Definition, modern bool) *lobby {
-	l := &lobby{peers: make(map[string]*subscription), capacity: room.Capacity, expiresAt: room.ExpiresAt, definition: definition, modern: modern}
+	l := &lobby{peers: make(map[string]*subscription), capacity: room.Capacity, mode: room.Mode, expiresAt: room.ExpiresAt, definition: definition, modern: modern}
 	if modern {
 		l.inputs = make(map[string]*playerInput)
 		l.absent = make(map[string]time.Time)
@@ -79,6 +79,7 @@ func (s *LiveRooms) Snapshot(ctx context.Context, userID, id string) (domain.Roo
 		l = &lobby{
 			modern:     true,
 			capacity:   room.Capacity,
+			mode:       room.Mode,
 			definition: domain.Definition{ID: room.Game, RulesVersion: room.RulesVersion},
 		}
 	}
@@ -242,8 +243,9 @@ func (l *lobby) finalResult(id string, now time.Time, reason string) domain.Batt
 		outcome = domain.Outcome{Outcome: "canceled"}
 	}
 	result := domain.BattleResult{
-		Outcome: outcome, ResultID: id, Game: l.definition.ID, Mode: "friendly", RulesVersion: l.definition.RulesVersion,
+		Outcome: outcome, ResultID: id, Game: l.definition.ID, Mode: l.mode, RulesVersion: l.definition.RulesVersion,
 		FinishReason: reason, FinishedAt: now.UTC(), Players: make([]domain.BattleScore, 0, len(l.players)),
+		Shake: l.update.Shake,
 	}
 	for _, user := range l.players {
 		result.Players = append(result.Players, domain.BattleScore{UserID: user, Score: l.update.Scores[user]})

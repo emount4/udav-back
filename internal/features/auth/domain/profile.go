@@ -12,6 +12,7 @@ type Profile struct {
 	Rating        int          `json:"rating"`
 	Version       int64        `json:"version"`
 	Stats         ProfileStats `json:"stats"`
+	Showcase      []string     `json:"showcase"`
 }
 
 type ProfileStats struct {
@@ -30,6 +31,7 @@ type PublicProfile struct {
 	StatusID      *string      `json:"statusId"`
 	Rating        int          `json:"rating"`
 	Stats         ProfileStats `json:"stats"`
+	Showcase      []string     `json:"showcase"`
 }
 
 // Set отличает пропущенное поле от явно переданного null.

@@ -16,7 +16,8 @@ const profileColumns = `users.id::text, name, bio, avatar_asset_id::text, status
 		'losses', count(*) FILTER (WHERE result.payload->>'outcome' = 'win' AND result.payload->>'winnerId' <> users.id::text),
 		'draws', count(*) FILTER (WHERE result.payload->>'outcome' = 'draw')
 	) FROM battle_result_players player JOIN battle_results result ON result.battle_id = player.battle_id
-	WHERE player.user_id = users.id AND result.payload->>'outcome' IN ('win', 'draw'))`
+	WHERE player.user_id = users.id AND result.payload->>'outcome' IN ('win', 'draw')),
+	COALESCE((SELECT achievement_ids FROM achievement_showcases WHERE user_id = users.id), ARRAY[]::text[])`
 
 func (g *Guests) FindProfile(ctx context.Context, userID string) (domain.Profile, error) {
 	const query = `SELECT ` + profileColumns + ` FROM users WHERE id = $1::uuid`
@@ -51,7 +52,7 @@ func (g *Guests) UpdateProfile(ctx context.Context, userID string, patch domain.
 func scanProfile(row db.Row) (domain.Profile, error) {
 	var profile domain.Profile
 	var stats []byte
-	if err := row.Scan(&profile.ID, &profile.Name, &profile.Bio, &profile.AvatarAssetID, &profile.StatusID, &profile.Rating, &profile.Version, &stats); err != nil {
+	if err := row.Scan(&profile.ID, &profile.Name, &profile.Bio, &profile.AvatarAssetID, &profile.StatusID, &profile.Rating, &profile.Version, &stats, &profile.Showcase); err != nil {
 		return domain.Profile{}, fmt.Errorf("scan profile: %w", err)
 	}
 	if err := json.Unmarshal(stats, &profile.Stats); err != nil {

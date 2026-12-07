@@ -53,6 +53,7 @@ type lobby struct {
 	players               []string
 	profiles              map[string]domain.PlayerProfile
 	capacity              int
+	mode                  string
 	peers                 map[string]*subscription
 	sequence              uint64
 	startsAt              *time.Time
@@ -393,7 +394,7 @@ func (l *lobby) snapshot(roomID string, now time.Time) domain.RoomState {
 		})
 	}
 	if l.modern {
-		state.Game, state.RulesVersion = l.definition.ID, l.definition.RulesVersion
+		state.Game, state.Mode, state.RulesVersion = l.definition.ID, l.mode, l.definition.RulesVersion
 		state.Capacity = l.capacity
 		if l.active && l.startsAt != nil {
 			state.Round = l.update.Round

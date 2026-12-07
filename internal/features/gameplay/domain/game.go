@@ -32,7 +32,17 @@ type Update struct {
 	Round       *RoundState
 	Events      []GameEvent
 	Scores      map[string]float64
+	Shake       map[string]ShakeMetrics
 	SnapshotNow bool
+}
+
+// ShakeMetrics хранит факты завершённой партии для проверки достижений.
+type ShakeMetrics struct {
+	ElapsedMS       int64
+	PeakProgress    float64
+	MaxDeficit      float64
+	FullAtMS        *int64
+	AcceptedStrokes int
 }
 
 type RoundState struct {

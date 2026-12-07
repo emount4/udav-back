@@ -155,13 +155,22 @@ func TestV2SortsWithinServerTickAndChecksStrokeLimits(t *testing.T) {
 		t.Fatalf("strokes applied before the bucket closed: %+v", update)
 	}
 	tickEnd := at + 100*time.Millisecond
-	g.Advance(tickEnd)
+	if update := g.Advance(tickEnd); update.Shake != nil {
+		t.Fatal("achievement metrics should only be attached to a final result")
+	}
 	if host, guest := g.players[0].progress, g.players[1].progress; host != 35 || guest != 7 {
 		t.Fatalf("invalid stroke counts: host %v, guest %v", host, guest)
 	}
 	g.Advance(tickEnd + 600*time.Millisecond)
 	if got := g.players[0].progress; math.Abs(got-34.65) > 1e-9 {
 		t.Fatalf("expected fixed-tick decay after 550 ms, got %v", got)
+	}
+	metrics := g.Cancel().Shake
+	if host := metrics["host"]; host.AcceptedStrokes != 5 || host.PeakProgress != 35 || host.FullAtMS != nil {
+		t.Fatalf("unexpected host metrics: %+v", host)
+	}
+	if guest := metrics["guest"]; guest.AcceptedStrokes != 1 || guest.MaxDeficit != 28 {
+		t.Fatalf("unexpected guest metrics: %+v", guest)
 	}
 }
 

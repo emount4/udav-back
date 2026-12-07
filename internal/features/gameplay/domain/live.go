@@ -35,6 +35,7 @@ type RoomState struct {
 	Players               []PlayerState
 	Result                any
 	Game                  string
+	Mode                  string
 	RulesVersion          int
 	Capacity              int
 	Round                 *RoundState
@@ -59,13 +60,14 @@ type BattleSubscription struct {
 
 type BattleResult struct {
 	Outcome
-	ResultID     string        `json:"resultId"`
-	Game         string        `json:"game"`
-	Mode         string        `json:"mode"`
-	RulesVersion int           `json:"rulesVersion"`
-	FinishReason string        `json:"finishReason"`
-	FinishedAt   time.Time     `json:"finishedAt"`
-	Players      []BattleScore `json:"players"`
+	ResultID     string                  `json:"resultId"`
+	Game         string                  `json:"game"`
+	Mode         string                  `json:"mode"`
+	RulesVersion int                     `json:"rulesVersion"`
+	FinishReason string                  `json:"finishReason"`
+	FinishedAt   time.Time               `json:"finishedAt"`
+	Players      []BattleScore           `json:"players"`
+	Shake        map[string]ShakeMetrics `json:"-"`
 }
 
 type BattleScore struct {

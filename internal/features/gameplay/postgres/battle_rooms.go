@@ -23,7 +23,7 @@ func NewBattleStore(query db.DBTX, runtimeID string) *BattleStore {
 	return &BattleStore{query: query, runtimeID: runtimeID}
 }
 
-const battleRoomColumns = `r.id::text, r.code, r.expires_at, r.game, r.rules_version, r.capacity`
+const battleRoomColumns = `r.id::text, r.code, r.expires_at, r.game, r.mode, r.rules_version, r.capacity`
 const battleRoster = `ARRAY(SELECT user_id::text FROM battle_participants WHERE battle_id = r.id ORDER BY seat)`
 
 func (s *BattleStore) CreateRoom(ctx context.Context, hostID, code string, spec domain.RoomSpec) (domain.Room, error) {
@@ -32,15 +32,15 @@ func (s *BattleStore) CreateRoom(ctx context.Context, hostID, code string, spec 
 	}
 	const insert = `
 		WITH room AS (
-			INSERT INTO battle_rooms (host_id, code, expires_at, runtime_id, game, rules_version, capacity)
-			VALUES ($1::uuid, $2, now() + $3::bigint * interval '1 second', $4::uuid, $5, $6, $7)
+			INSERT INTO battle_rooms (host_id, code, expires_at, runtime_id, game, mode, rules_version, capacity)
+			VALUES ($1::uuid, $2, now() + $3::bigint * interval '1 second', $4::uuid, $5, $6, $7, $8)
 			ON CONFLICT (code) DO NOTHING RETURNING *
 		), seated AS (
 			INSERT INTO battle_participants (battle_id, user_id, seat)
 			SELECT id, host_id, 1 FROM room RETURNING user_id
 		)
 		SELECT ` + battleRoomColumns + `, ARRAY(SELECT user_id::text FROM seated) FROM room r`
-	room, err := scanBattleRoom(s.query.QueryRow(ctx, insert, hostID, code, int64(spec.TTL/time.Second), s.runtimeID, spec.Game, spec.RulesVersion, spec.Capacity))
+	room, err := scanBattleRoom(s.query.QueryRow(ctx, insert, hostID, code, int64(spec.TTL/time.Second), s.runtimeID, spec.Game, spec.Mode, spec.RulesVersion, spec.Capacity))
 	if errors.Is(err, sql.ErrNoRows) {
 		return domain.Room{}, domain.ErrCodeTaken
 	}
@@ -140,7 +140,7 @@ func (s *BattleStore) FindRoom(ctx context.Context, userID, id string) (domain.R
 
 func scanBattleRoom(row db.Row, extra ...any) (domain.Room, error) {
 	var room domain.Room
-	fields := []any{&room.ID, &room.Code, &room.ExpiresAt, &room.Game, &room.RulesVersion, &room.Capacity, &room.PlayerIDs}
+	fields := []any{&room.ID, &room.Code, &room.ExpiresAt, &room.Game, &room.Mode, &room.RulesVersion, &room.Capacity, &room.PlayerIDs}
 	if err := row.Scan(append(fields, extra...)...); err != nil {
 		return domain.Room{}, fmt.Errorf("scan battle room: %w", err)
 	}

@@ -117,9 +117,9 @@ func releasePlayers(ctx context.Context, tx db.DBTX, id string) error {
 func (s *Matches) Finalize(ctx context.Context, id string, candidate domain.BattleResult) (domain.BattleResult, error) {
 	var result domain.BattleResult
 	err := s.tx.WithinTx(ctx, func(tx db.DBTX) error {
-		const lock = `SELECT game,rules_version FROM battle_rooms WHERE id=$1::uuid AND runtime_id IS NOT NULL FOR UPDATE`
+		const lock = `SELECT game,rules_version,mode FROM battle_rooms WHERE id=$1::uuid AND runtime_id IS NOT NULL FOR UPDATE`
 		result = candidate
-		if err := tx.QueryRow(ctx, lock, id).Scan(&result.Game, &result.RulesVersion); err != nil {
+		if err := tx.QueryRow(ctx, lock, id).Scan(&result.Game, &result.RulesVersion, &result.Mode); err != nil {
 			return fmt.Errorf("lock battle for finalization: %w", err)
 		}
 		const saved = `SELECT payload FROM battle_results WHERE battle_id=$1::uuid`
@@ -132,8 +132,16 @@ func (s *Matches) Finalize(ctx context.Context, id string, candidate domain.Batt
 		if !errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("read existing battle result: %w", err)
 		}
-		result.ResultID, result.Mode = id, "friendly"
-		result.Players, err = readFinalPlayers(ctx, tx, id, candidate.Players)
+		result.ResultID = id
+		rankedWin := result.Mode == domain.ModeRanked && result.Outcome.Outcome == "win"
+		if result.Mode == domain.ModeRanked && (rankedWin || result.Outcome.Outcome == "draw") {
+			// Два одновременных финала не должны фиксировать разных лидеров по частично обновлённому рейтингу.
+			const lockLeaderboard = `SELECT pg_advisory_xact_lock(hashtextextended('udav:ranked-finish',0))`
+			if _, err := tx.Exec(ctx, lockLeaderboard); err != nil {
+				return fmt.Errorf("lock ranked battle finalization: %w", err)
+			}
+		}
+		result.Players, err = readFinalPlayers(ctx, tx, id, candidate.Players, rankedWin)
 		if err != nil {
 			return err
 		}
@@ -141,6 +149,12 @@ func (s *Matches) Finalize(ctx context.Context, id string, candidate domain.Batt
 			return player.UserID == *result.WinnerID
 		})) {
 			return fmt.Errorf("finalize battle: winner is not a participant")
+		}
+		if rankedWin {
+			domain.TransferRating(result.Players, *result.WinnerID)
+			if err := writeRatings(ctx, tx, result.Players); err != nil {
+				return err
+			}
 		}
 		return storeFinal(ctx, tx, result)
 	})
@@ -150,11 +164,15 @@ func (s *Matches) Finalize(ctx context.Context, id string, candidate domain.Batt
 	return result, nil
 }
 
-func readFinalPlayers(ctx context.Context, tx db.DBTX, id string, scores []domain.BattleScore) ([]domain.BattleScore, error) {
-	const query = `SELECT p.user_id::text, u.rating, u.name, u.avatar_asset_id::text, a.id IS NOT NULL
+func readFinalPlayers(ctx context.Context, tx db.DBTX, id string, scores []domain.BattleScore, lockRatings bool) ([]domain.BattleScore, error) {
+	query := `SELECT p.user_id::text, u.rating, u.name, u.avatar_asset_id::text, a.id IS NOT NULL, p.seat
 		FROM battle_participants p JOIN users u ON u.id=p.user_id
 		LEFT JOIN avatar_uploads a ON a.id = u.avatar_asset_id AND a.user_id = u.id AND a.confirmed_at IS NOT NULL
-		WHERE p.battle_id=$1::uuid ORDER BY p.seat`
+		WHERE p.battle_id=$1::uuid ORDER BY u.id`
+	if lockRatings {
+		// Рейтинги блокируем в порядке ID, а итог возвращаем в порядке мест комнаты.
+		query += ` FOR UPDATE OF u`
+	}
 	rows, err := tx.Query(ctx, query, id)
 	if err != nil {
 		return nil, fmt.Errorf("read battle participants: %w", err)
@@ -164,25 +182,46 @@ func readFinalPlayers(ctx context.Context, tx db.DBTX, id string, scores []domai
 	for _, score := range scores {
 		byUser[score.UserID] = score.Score
 	}
-	players := make([]domain.BattleScore, 0, 2)
+	seated := make(map[int]domain.BattleScore)
+	var seats []int
 	for rows.Next() {
 		var player domain.BattleScore
 		var profile storedPlayerProfile
-		if err := rows.Scan(&player.UserID, &player.RatingBefore, &profile.Name, &profile.AvatarAssetID, &profile.Uploaded); err != nil {
+		var seat int
+		if err := rows.Scan(&player.UserID, &player.RatingBefore, &profile.Name, &profile.AvatarAssetID, &profile.Uploaded, &seat); err != nil {
 			return nil, fmt.Errorf("scan battle participant: %w", err)
 		}
 		player.PlayerProfile = profile.publicProfile()
 		player.Score = byUser[player.UserID]
 		player.RatingAfter = player.RatingBefore
-		players = append(players, player)
+		seated[seat] = player
+		seats = append(seats, seat)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate battle participants: %w", err)
 	}
-	if len(players) == 0 {
+	if len(seats) == 0 {
 		return nil, fmt.Errorf("read battle participants: empty roster")
 	}
+	slices.Sort(seats)
+	players := make([]domain.BattleScore, 0, len(seats))
+	for _, seat := range seats {
+		players = append(players, seated[seat])
+	}
 	return players, nil
+}
+
+func writeRatings(ctx context.Context, tx db.DBTX, players []domain.BattleScore) error {
+	const update = `UPDATE users SET rating=$2 WHERE id=$1::uuid`
+	for _, player := range players {
+		if player.RatingDelta == 0 {
+			continue
+		}
+		if _, err := tx.Exec(ctx, update, player.UserID, player.RatingAfter); err != nil {
+			return fmt.Errorf("update battle participant rating: %w", err)
+		}
+	}
+	return nil
 }
 
 func storeFinal(ctx context.Context, tx db.DBTX, result domain.BattleResult) error {
@@ -200,6 +239,21 @@ func storeFinal(ctx context.Context, tx db.DBTX, result domain.BattleResult) err
 	for _, score := range result.Players {
 		if _, err := tx.Exec(ctx, player, id, score.UserID, score.Score, score.RatingBefore, score.RatingAfter); err != nil {
 			return fmt.Errorf("insert battle player result: %w", err)
+		}
+		if metrics, ok := result.Shake[score.UserID]; ok {
+			const details = `INSERT INTO battle_shake_metrics(battle_id,user_id,elapsed_ms,peak_progress,max_deficit,full_at_ms,accepted_strokes)
+				VALUES ($1::uuid,$2::uuid,$3,$4,$5,$6,$7)`
+			if _, err := tx.Exec(ctx, details, id, score.UserID, metrics.ElapsedMS, metrics.PeakProgress, metrics.MaxDeficit, metrics.FullAtMS, metrics.AcceptedStrokes); err != nil {
+				return fmt.Errorf("insert shake achievement metrics: %w", err)
+			}
+		}
+	}
+	if result.Outcome.Outcome == "win" || result.Outcome.Outcome == "draw" {
+		// Место в рейтинге фиксируем после пересчёта очков, пока итог и рейтинг видны в одной транзакции.
+		const job = `INSERT INTO achievement_match_jobs(battle_id,finished_at,leader_id)
+			VALUES ($1::uuid,$2,CASE WHEN $3::boolean THEN (SELECT id FROM users ORDER BY rating DESC,id LIMIT 1) END)`
+		if _, err := tx.Exec(ctx, job, id, result.FinishedAt, result.Mode == domain.ModeRanked); err != nil {
+			return fmt.Errorf("enqueue battle achievement progress: %w", err)
 		}
 	}
 	const event = `INSERT INTO battle_outbox(battle_id,event_type,payload) VALUES ($1::uuid,'battle.finished',$2::jsonb)`

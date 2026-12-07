@@ -37,7 +37,7 @@ func NewRooms(store domain.RoomStore, legacy domain.Definition) *Rooms {
 }
 
 func (s *Rooms) Create(ctx context.Context, userID string) (domain.Room, error) {
-	return s.create(ctx, userID, s.legacy, domain.DefaultRoomCapacity)
+	return s.create(ctx, userID, s.legacy, domain.DefaultRoomCapacity, domain.ModeFriendly)
 }
 
 func NewBattleCodes(store domain.RoomStore, games capacityModuleFinder) *Rooms {
@@ -52,11 +52,11 @@ func (s *Rooms) CreateForGame(ctx context.Context, userID, game string, capacity
 	if err != nil {
 		return domain.Room{}, fmt.Errorf("select battle rules for room capacity: %w", err)
 	}
-	return s.create(ctx, userID, module.Definition(), capacity)
+	return s.create(ctx, userID, module.Definition(), capacity, domain.ModeRanked)
 }
 
-func (s *Rooms) create(ctx context.Context, userID string, definition domain.Definition, capacity int) (domain.Room, error) {
-	spec := domain.RoomSpec{Game: definition.ID, RulesVersion: definition.RulesVersion, Capacity: capacity, TTL: roomTTL}
+func (s *Rooms) create(ctx context.Context, userID string, definition domain.Definition, capacity int, mode string) (domain.Room, error) {
+	spec := domain.RoomSpec{Game: definition.ID, Mode: mode, RulesVersion: definition.RulesVersion, Capacity: capacity, TTL: roomTTL}
 	for range maxRoomCodeAttempts {
 		room, err := s.store.CreateRoom(ctx, userID, rand.Text()[:6], spec)
 		if errors.Is(err, domain.ErrCodeTaken) {

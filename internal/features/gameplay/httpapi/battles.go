@@ -170,7 +170,7 @@ type codeResponse struct {
 }
 
 func battleCode(room domain.Room) codeResponse {
-	return codeResponse{BattleID: room.ID, Code: room.Code, ExpiresAt: response.UTCMillis(room.ExpiresAt), Game: room.Game, Mode: "friendly", RulesVersion: room.RulesVersion, Capacity: room.Capacity, PlayerIDs: room.PlayerIDs}
+	return codeResponse{BattleID: room.ID, Code: room.Code, ExpiresAt: response.UTCMillis(room.ExpiresAt), Game: room.Game, Mode: room.Mode, RulesVersion: room.RulesVersion, Capacity: room.Capacity, PlayerIDs: room.PlayerIDs}
 }
 
 func (h *BattleHandler) snapshot(w http.ResponseWriter, r *http.Request, userID string) {
@@ -214,7 +214,7 @@ type battleSnapshot struct {
 
 func newBattleSnapshot(state domain.RoomState, now time.Time) battleSnapshot {
 	snapshot := battleSnapshot{
-		Game: state.Game, Mode: "friendly", RulesVersion: state.RulesVersion, Capacity: state.Capacity, Phase: state.Phase,
+		Game: state.Game, Mode: state.Mode, RulesVersion: state.RulesVersion, Capacity: state.Capacity, Phase: state.Phase,
 		Players: make([]playerState, 0, len(state.Players)), LastAcceptedClientSeq: state.LastAcceptedClientSeq,
 	}
 	if state.StartsAt != nil {
